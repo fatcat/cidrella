@@ -51,3 +51,24 @@ export async function listenLocal(server) {
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   return server.address().port;
 }
+
+/**
+ * Run `start(port)` on a port from freePort, and again on another one when
+ * the bind is refused (EADDRINUSE, or an error whose message says the port is
+ * not bindable). For code that must be given a port number rather than pick
+ * one, such as the web server, which listens on every address: a port free on
+ * 127.0.0.1 a moment ago can be taken by then. Resolves what `start` does.
+ */
+export async function onFreePort(start, { tcp = true, both = false, tries = 5 } = {}) {
+  let last;
+  for (let i = 0; i < tries; i++) {
+    const port = await freePort({ tcp, both });
+    try {
+      return await start(port);
+    } catch (err) {
+      if (err?.code !== 'EADDRINUSE' && !/not bindable/.test(String(err?.message))) throw err;
+      last = err;
+    }
+  }
+  throw last;
+}

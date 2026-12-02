@@ -10,7 +10,7 @@ import os from 'os';
 import path from 'path';
 import tls from 'tls';
 import zlib from 'zlib';
-import { freePort } from '../helpers/free-port.js';
+import { freePort, onFreePort } from '../helpers/free-port.js';
 
 // The port ladder reads settings first; with none it falls to HTTPS_PORT.
 vi.mock('../../src/db/init.js', () => ({ getSetting: () => null }));
@@ -94,21 +94,25 @@ beforeAll(async () => {
   webCertPath = web.certPath;
   identity = ensureSyncIdentity(dataDir);
 
-  port = await freePort({ tcp: true });
-  process.env.HTTPS_PORT = String(port);
-  await new Promise((resolve) => {
-    startHttpsServer({
-      app,
-      keyPath: web.keyPath,
-      certPath: web.certPath,
-      setHttpsServer: (s) => {
-        server = s;
-        setHttpsServer(s);
-      },
-      syncContext: () => syncSecureContext(dataDir),
-      onReady: resolve,
-    });
-  });
+  // The server listens on every address; a port taken there is retried.
+  port = await onFreePort(
+    (candidate) =>
+      new Promise((resolve, reject) => {
+        process.env.HTTPS_PORT = String(candidate);
+        startHttpsServer({
+          app,
+          keyPath: web.keyPath,
+          certPath: web.certPath,
+          setHttpsServer: (s) => {
+            server = s;
+            setHttpsServer(s);
+            s.once('error', reject);
+          },
+          syncContext: () => syncSecureContext(dataDir),
+          onReady: () => resolve(candidate),
+        });
+      }),
+  );
 });
 
 afterAll(async () => {
@@ -427,10 +431,9 @@ describe('syncRequest with consume', () => {
 
 describe('after a port change', () => {
   it('the new server presents both certificates the same way', async () => {
-    const moved = await freePort({ tcp: true });
-    const result = await applyHttpsPortChange(moved);
+    const result = await onFreePort((moved) => applyHttpsPortChange(moved));
     expect(result.changed).toBe(true);
-    port = moved;
+    port = result.newPort;
 
     expect(await presentedFingerprint(SYNC_SERVER_NAME)).toBe(identity.fingerprint);
     expect(await presentedFingerprint('cidrella')).toBe(webFingerprint());
@@ -446,19 +449,25 @@ describe('without a sync identity', () => {
     const cert = path.join(plainDir, 'c.pem');
     fs.copyFileSync(path.join(dataDir, 'certs', 'server.key'), key);
     fs.copyFileSync(path.join(dataDir, 'certs', 'server.crt'), cert);
-    const plainPort = await freePort({ tcp: true });
-    process.env.HTTPS_PORT = String(plainPort);
     let plain;
     try {
-      await new Promise((resolve) => {
-        startHttpsServer({
-          app,
-          keyPath: key,
-          certPath: cert,
-          setHttpsServer: (s) => (plain = s),
-          onReady: resolve,
-        });
-      });
+      // The server listens on every address; a port taken there is retried.
+      const plainPort = await onFreePort(
+        (candidate) =>
+          new Promise((resolve, reject) => {
+            process.env.HTTPS_PORT = String(candidate);
+            startHttpsServer({
+              app,
+              keyPath: key,
+              certPath: cert,
+              setHttpsServer: (s) => {
+                plain = s;
+                s.once('error', reject);
+              },
+              onReady: () => resolve(candidate),
+            });
+          }),
+      );
       expect(await presentedFingerprint(SYNC_SERVER_NAME, plainPort)).toBe(
         fingerprintOfCert(fs.readFileSync(cert)),
       );

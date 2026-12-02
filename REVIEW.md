@@ -111,19 +111,6 @@ again unless the maintainer reopens one.
   replaced by a link, a file named `dnsmasq.log` in another directory gets group `cidrella` and
   mode 0640. Open the directory with O_NOFOLLOW and the file relative to it.
 
-#### TEST-FLAKE-PORT-CHANGE-01: The HTTPS port change test fails now and then under the full suite
-
-**low**, test only, seen once 2026-11-25. `server/tests/integration/sync-client.test.js:430`
-
-- **What happens:** "after a port change > the new server presents both certificates the same
-  way" failed in 111 ms in the commit hook's full run. It passes alone. The error text was not
-  kept.
-- **Why (unconfirmed):** It takes a port from `freePort({ tcp: true })`, which releases it, and
-  then `applyHttpsPortChange` binds that number. A test file running beside it can take the port
-  in between, as in the DNS proxy tests fixed in a571c1a.
-- **Fix:** Capture the error the next time it fails. If it is the port, let the test retry the
-  change on another port when the bind is refused, or run the file on its own.
-
 #### TEST-FLAKE-PROXY-BIND-01: The no-EDNS proxy test sometimes binds one socket of two
 
 **low**, test only, seen once 2026-12-02 in the full suite. `server/tests/integration/dns-proxy-no-edns.test.js:104`
@@ -131,7 +118,7 @@ again unless the maintainer reopens one.
 - **What happens:** `beforeAll` waits for `freshProxyStatus().server.bound` to reach 2 (it
   listens on `127.0.0.1` and `::1`) and timed out at 1. The file passed five runs in a row on
   its own. Which bind failed was not kept.
-- **Why (unconfirmed):** the same race as TEST-FLAKE-PORT-CHANGE-01. `freePort({ both: true })`
+- **Why (unconfirmed):** the race fixed for the web server tests with `onFreePort`. `freePort({ both: true })`
   finds a port free on both protocols and releases it, and a file running beside it can take one
   of them before the proxy binds.
 - **Fix:** Let the proxy bind port 0 in tests and report the port it got, or retry the setup on

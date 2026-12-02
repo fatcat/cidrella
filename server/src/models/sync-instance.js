@@ -390,7 +390,6 @@ export function memberForCredential(db, credential) {
   );
 }
 
-/** The member with this instance_id as the fencing rule needs it, or null. */
 /** Where to reach a listed instance: { instance_id, name, address, port, fingerprint }, or null. */
 export function instancePeer(db, instanceId) {
   if (typeof instanceId !== 'string' || !instanceId) return null;
@@ -404,6 +403,7 @@ export function instancePeer(db, instanceId) {
   );
 }
 
+/** The member with this instance_id as the fencing rule needs it, or null. */
 export function memberByInstanceId(db, instanceId) {
   return (
     db
