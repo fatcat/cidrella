@@ -9,6 +9,7 @@
 import express, { Router } from 'express';
 import rateLimit from 'express-rate-limit';
 import fs from 'fs';
+import path from 'path';
 import { pipeline } from 'stream/promises';
 import zlib from 'zlib';
 import { getDb } from '../db/init.js';
@@ -18,6 +19,8 @@ import { runDbTask } from '../utils/db-worker/index.js';
 import { recordAudit } from '../services/audit.js';
 import { exportChanges, needsSnapshot, spoolFile } from '../sync/changes.js';
 import { syncDirOf } from '../sync/credential.js';
+import { syncFingerprint } from '../sync/identity.js';
+import { JOIN_PURPOSE, provenCall } from '../sync/identity-proof.js';
 import { syncHead, syncStatus } from '../sync/log.js';
 import { instanceMode, isFenced, isMember } from '../sync/mode.js';
 import { epochBase } from '../sync/promotion-state.js';
@@ -145,16 +148,16 @@ const notice = (body) => ({
 // From a member by its credential, or from an instance on the list that proves
 // which one it is (a replaced controller that took the role back holds no
 // credential of this box's).
-router.post('/fence', requireListed, (req, res) => {
-  const outcome = receiveFence(getDb(), req.member || req.listed, notice(req.body).epoch);
+router.post('/fence', requireListed, async (req, res) => {
+  const outcome = await receiveFence(getDb(), req.member || req.listed, notice(req.body).epoch);
   res.status(outcome.status).json(outcome.body);
 });
 
 // POST /api/sync/handover-done { epoch, base, credential }: the member this
 // controller handed over to has taken over, and gives it the credential to
 // follow with. Recorded by receiveHandoverDone.
-router.post('/handover-done', requireMember, (req, res) => {
-  const outcome = receiveHandoverDone(getDb(), req.member, notice(req.body));
+router.post('/handover-done', requireMember, async (req, res) => {
+  const outcome = await receiveHandoverDone(getDb(), req.member, notice(req.body));
   res.status(outcome.status).json(outcome.body);
 });
 
@@ -200,7 +203,7 @@ const interfaceCountParam = (value) =>
 // POST /api/sync/join: a join token for a credential.
 router.post('/join', joinLimiter, (req, res) => {
   const db = getDb();
-  const { token, instance_id, name, port, fingerprint, version, schema } = req.body || {};
+  const { token, instance_id, name, port, fingerprint, proof, version, schema } = req.body || {};
   if (
     !isUuid(instance_id) ||
     !isFingerprint(fingerprint) ||
@@ -224,10 +227,19 @@ router.post('/join', joinLimiter, (req, res) => {
   // leaves it good.
   const mismatch = Symbol('schema');
   const restoring = Symbol('restoring');
+  const unproven = Symbol('unproven');
+  const listed = Symbol('listed');
   let credential;
   try {
     credential = db.transaction(() => {
       if (!redeemJoinToken(db, token)) return null;
+      // The joining box holds the key behind the fingerprint it names, and
+      // takes over no other instance's row (SEC-070-02). A refusal rolls the
+      // token back with everything else.
+      if (provenCall(proof, syncFingerprint(path.dirname(db.name)), JOIN_PURPOSE) !== fingerprint) {
+        throw unproven;
+      }
+      if (joinCollides(db, instance_id, fingerprint)) throw listed;
       if (schema !== syncStatus(db).schema) throw mismatch;
       // The restore has read the instance list or is about to: a member
       // added now would be missing from the restored one (sync/restore.js).
@@ -236,6 +248,21 @@ router.post('/join', joinLimiter, (req, res) => {
     })();
   } catch (err) {
     if (err === restoring) return refuseWhileRestoring(res);
+    if (err === unproven) {
+      return res.status(403).json({
+        error:
+          'The joining CIDRella did not prove it holds its sync identity. Update it, then join.',
+        code: 'identity_unproven',
+      });
+    }
+    if (err === listed) {
+      return res.status(409).json({
+        error:
+          'Another instance on the list already has this one’s ID or sync identity. ' +
+          'Remove it on the controller’s Instances page, then join.',
+        code: 'already_listed',
+      });
+    }
     if (err !== mismatch) throw err;
     return res.status(409).json({
       error:
@@ -274,6 +301,23 @@ router.post('/join', joinLimiter, (req, res) => {
     });
   }
 });
+
+/**
+ * Would a join as `instanceId` with `fingerprint` take over another listed
+ * instance? A box joining again under its own ID keeps its row only with the
+ * identity it had; a fingerprint belongs to one instance.
+ */
+function joinCollides(db, instanceId, fingerprint) {
+  const mine = db
+    .prepare('SELECT fingerprint FROM sync_instances WHERE instance_id = ?')
+    .get(instanceId);
+  if (mine && mine.fingerprint && mine.fingerprint !== fingerprint) return true;
+  return Boolean(
+    db
+      .prepare('SELECT 1 FROM sync_instances WHERE fingerprint = ? AND instance_id <> ?')
+      .get(fingerprint, instanceId),
+  );
+}
 
 // The join screen shows the error as is (sync/member.js joinController).
 function refuseWhileRestoring(res) {

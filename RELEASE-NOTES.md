@@ -94,6 +94,21 @@ members that keep serving DNS and DHCP from a synced copy.
   when they renew their lease.
 - A single CIDRella is a controller with no members and looks as it did.
 
+### Security
+
+- **A controller steps down only for a takeover it can confirm.** Before, any member's sync
+  credential could tell the controller another instance had taken over, and it stopped. Now it
+  asks the instance named, and stays the controller unless that one answers as the controller
+  at the newer epoch.
+- **A box joining a controller proves its sync identity.** A join token could be used to take
+  over another member's place in the list. Now the joining box proves it holds its identity's
+  key, and a join that would replace a listed instance is refused.
+- **The updater no longer follows links in the data directory as root.** Its progress file,
+  log, database snapshots and permission fixes now run as the `cidrella` user, so a link
+  planted in `/var/lib/cidrella` could not be used to write or expose a system file. The
+  update into 0.7.0 still starts under the old updater; the protection holds from the next
+  update on.
+
 ### Changed
 
 - **A lease sync writes only what changed.** A DHCP lease keeps its row from one sync to the

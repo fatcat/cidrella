@@ -45,6 +45,18 @@ ok()    { echo -e "${GREEN}[OK]${NC} $*"; }
 warn()  { echo -e "${YELLOW}[WARN]${NC} $*"; }
 err()   { echo -e "${RED}[ERROR]${NC} $*" >&2; }
 
+# The data directory steps run as the service user, as lib/data-dir.sh does
+# for update.sh: the directory is that user's, and a link it put there must
+# not be followed as root (SEC-070-03). Inline because rollback must stay
+# standalone; keep it identical in effect to as_service_user there.
+as_service_user() {
+  if [ "$(id -u)" -ne 0 ] || ! id cidrella >/dev/null 2>&1; then
+    "$@"
+    return
+  fi
+  setpriv --reuid=cidrella --regid=cidrella --init-groups -- "$@"
+}
+
 # Minimal inline JSONL event emitter, rollback MUST stay standalone, so
 # we deliberately do not source scripts/lib/log.sh here. This produces the
 # same JSONL format as lib/log.sh for consistent downstream parsing.
@@ -61,7 +73,7 @@ emit_event() {
   local line="{\"ts\":\"${ts}\",\"phase\":\"${phase}\",\"event\":\"${event}\",\"data\":{${data}}}"
   local dir="${CIDRELLA_EVENT_LOG_DIR:-/var/lib/cidrella}"
   if [ -d "$dir" ] && [ -w "$dir" ]; then
-    printf '%s\n' "$line" >> "$dir/events.jsonl" 2>/dev/null || true
+    printf '%s\n' "$line" | as_service_user sh -c 'exec cat >> "$1"' _ "$dir/events.jsonl" 2>/dev/null || true
   fi
 }
 
@@ -244,11 +256,13 @@ fi
 if [ "$HAS_SNAPSHOT" = true ]; then
   info "Restoring database snapshot..."
   # Copy snapshot back; include WAL files
-  cp -a "$SNAPSHOT_DIR/cidrella.db" "$DATA_DIR/cidrella.db"
-  [ -f "$SNAPSHOT_DIR/cidrella.db-wal" ] && cp -a "$SNAPSHOT_DIR/cidrella.db-wal" "$DATA_DIR/cidrella.db-wal" || rm -f "$DATA_DIR/cidrella.db-wal"
-  [ -f "$SNAPSHOT_DIR/cidrella.db-shm" ] && cp -a "$SNAPSHOT_DIR/cidrella.db-shm" "$DATA_DIR/cidrella.db-shm" || rm -f "$DATA_DIR/cidrella.db-shm"
-  [ -f "$SNAPSHOT_DIR/analytics.duckdb" ] && cp -a "$SNAPSHOT_DIR/analytics.duckdb" "$DATA_DIR/analytics.duckdb"
-  chown -R cidrella:cidrella "$DATA_DIR/cidrella.db"* "$DATA_DIR/analytics.duckdb" 2>/dev/null || true
+  # --remove-destination replaces a link at the target instead of writing through it.
+  as_service_user cp -a --remove-destination "$SNAPSHOT_DIR/cidrella.db" "$DATA_DIR/cidrella.db"
+  [ -f "$SNAPSHOT_DIR/cidrella.db-wal" ] && as_service_user cp -a --remove-destination "$SNAPSHOT_DIR/cidrella.db-wal" "$DATA_DIR/cidrella.db-wal" || as_service_user rm -f "$DATA_DIR/cidrella.db-wal"
+  [ -f "$SNAPSHOT_DIR/cidrella.db-shm" ] && as_service_user cp -a --remove-destination "$SNAPSHOT_DIR/cidrella.db-shm" "$DATA_DIR/cidrella.db-shm" || as_service_user rm -f "$DATA_DIR/cidrella.db-shm"
+  if [ -f "$SNAPSHOT_DIR/analytics.duckdb" ]; then
+    as_service_user cp -a --remove-destination "$SNAPSHOT_DIR/analytics.duckdb" "$DATA_DIR/analytics.duckdb"
+  fi
   ok "Database snapshot restored."
   emit_event rollback pass phase=db-restore "dir=$SNAPSHOT_DIR"
 fi
@@ -281,7 +295,7 @@ if [ "$STACK_HANDBACK" = true ]; then
   for unit in cidrella-pdns-recursor cidrella-pdns-auth cidrella-kea@dhcp4 cidrella-kea@dhcp6 cidrella-radvd; do
     systemctl stop "$unit" 2>/dev/null || true
   done
-  rm -f "$DATA_DIR/runtime/dnsmasq.disabled" "$STACK_FILE"
+  as_service_user rm -f "$DATA_DIR/runtime/dnsmasq.disabled" "$STACK_FILE"
   systemctl start cidrella-dnsmasq || warn "cidrella-dnsmasq did not start; see journalctl -u cidrella-dnsmasq"
   emit_event rollback pass phase=stack-handback stack=dnsmasq
 fi

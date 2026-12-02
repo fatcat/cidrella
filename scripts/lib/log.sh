@@ -13,6 +13,9 @@ if [ "${__CIDRELLA_LOG_LIB_LOADED:-}" = "1" ]; then
   return 0 2>/dev/null || exit 0
 fi
 __CIDRELLA_LOG_LIB_LOADED=1
+# Data directory steps run as the service user (lib/data-dir.sh).
+# shellcheck source=scripts/lib/data-dir.sh
+source "$(dirname "${BASH_SOURCE[0]}")/data-dir.sh"
 
 : "${CIDRELLA_EVENT_LOG:=/var/lib/cidrella/events.jsonl}"
 
@@ -79,7 +82,9 @@ emit_event() {
   local dir
   dir=$(dirname "$CIDRELLA_EVENT_LOG")
   if [ -d "$dir" ] && [ -w "$dir" ]; then
-    printf '%s\n' "$line" >> "$CIDRELLA_EVENT_LOG" 2>/dev/null || printf '[event] %s\n' "$line" >&2
+    # As the service user, whose directory it is (lib/data-dir.sh).
+    printf '%s\n' "$line" | append_data_file "$CIDRELLA_EVENT_LOG" 2>/dev/null ||
+      printf '[event] %s\n' "$line" >&2
   elif [ -f "$CIDRELLA_EVENT_LOG" ] && [ -w "$CIDRELLA_EVENT_LOG" ]; then
     printf '%s\n' "$line" >> "$CIDRELLA_EVENT_LOG"
   else

@@ -58,9 +58,10 @@ import {
   knownEpoch,
   lineageEpoch,
   STALE_EPOCH,
+  UNCONFIRMED_TAKEOVER,
 } from '../sync/controller-call.js';
 import { CREDENTIAL_FILE, readCredential, syncDirOf } from '../sync/credential.js';
-import { askEveryone } from '../sync/find-controller.js';
+import { askEveryone, confirmsTakeover } from '../sync/find-controller.js';
 import { dhcpState, dhcpStateChanged } from '../sync/dhcp-active.js';
 import {
   CONTROLLER,
@@ -369,9 +370,13 @@ const heardAnswer = (db) => {
 
 /**
  * POST /api/sync/fence, from the instance in row `member`, which took over
- * at `epoch`. Returns `{ status, body }`.
+ * at `epoch`. Resolves `{ status, body }`. The notice is checked before this
+ * box acts on it (SEC-070-01): the caller must answer, over a connection
+ * pinned to its certificate, that it is the controller at that epoch. A
+ * credential or an identity proof says which instance is calling, not that
+ * it took over.
  */
-export function receiveFence(db, member, epoch) {
+export async function receiveFence(db, member, epoch) {
   if (storedMode(db) === CONTROLLER) {
     if (!Number.isSafeInteger(epoch) || epoch <= syncStatus(db).epoch) {
       return {
@@ -383,7 +388,16 @@ export function receiveFence(db, member, epoch) {
       };
     }
     if (epochTooFar(db, epoch)) return { status: 400, body: TOO_FAR };
-    fenceSelf(db, { epoch, by: member });
+    if (!(await confirmsTakeover(db, member.instance_id, epoch))) {
+      return {
+        status: 409,
+        body: {
+          error: `${member.name} does not answer as the controller at epoch ${epoch}.`,
+          code: UNCONFIRMED_TAKEOVER,
+        },
+      };
+    }
+    if (storedMode(db) === CONTROLLER) fenceSelf(db, { epoch, by: member });
   }
   return { status: 200, body: heardAnswer(db) };
 }

@@ -96,6 +96,7 @@ RELEASE_NODE_VERSION=""
 TMPDIR=""
 RESOLV_BACKUP=""
 PREFLIGHT_PID=""
+PREFLIGHT_DATA=""
 LAST_PHASE="init"
 UPDATE_LOG="/var/lib/cidrella/update.log"
 
@@ -114,7 +115,7 @@ _plain_log() {
   LC_ALL=C sed -u "s|$(printf '\033')\[[0-9;?]*[ -/]*[@-~]||g" |
     while IFS= read -r line || [ -n "$line" ]; do
       printf '%(%Y-%m-%d %H:%M:%S)T %s\n' -1 "$line"
-    done >> "$UPDATE_LOG"
+    done | append_data_file "$UPDATE_LOG"
 }
 
 # ─── Shared library ───────────────────────────────────────
@@ -128,10 +129,10 @@ LIB_DIR="$_UPDATE_SLOT_DIR/scripts/lib"
 # Fallback: if the $0-derived path somehow doesn't point at a valid lib
 # (cwd anomaly, broken symlink, future refactor regression), try the
 # well-known stable path. INSTALL_LINK is the always-current slot symlink.
-if [ ! -d "$LIB_DIR" ] || [ ! -f "$LIB_DIR/log.sh" ]; then
+if [ ! -d "$LIB_DIR" ] || [ ! -f "$LIB_DIR/log.sh" ] || [ ! -f "$LIB_DIR/data-dir.sh" ]; then
   LIB_DIR="$INSTALL_LINK/scripts/lib"
 fi
-if [ ! -d "$LIB_DIR" ] || [ ! -f "$LIB_DIR/log.sh" ]; then
+if [ ! -d "$LIB_DIR" ] || [ ! -f "$LIB_DIR/log.sh" ] || [ ! -f "$LIB_DIR/data-dir.sh" ]; then
   echo "[ERROR] shared library not found at $LIB_DIR" >&2
   echo "[ERROR]   \$0=$0  resolved=$_UPDATE_SH_REAL  INSTALL_LINK=$INSTALL_LINK" >&2
   echo "[ERROR] Try running the absolute path: $INSTALL_LINK/update.sh" >&2
@@ -141,6 +142,11 @@ fi
 export FROM_API
 # shellcheck source=scripts/lib/log.sh
 source "$LIB_DIR/log.sh"
+# shellcheck source=scripts/lib/data-dir.sh
+source "$LIB_DIR/data-dir.sh"
+# Older updaters appended the event log as root; it is written as the service
+# user now. -h: a link is changed itself, never followed.
+chown -h "$CIDRELLA_SERVICE_USER:$CIDRELLA_SERVICE_USER" "$CIDRELLA_EVENT_LOG" 2>/dev/null || true
 # shellcheck source=scripts/lib/slots.sh
 source "$LIB_DIR/slots.sh"
 # shellcheck source=scripts/lib/verify.sh
@@ -234,10 +240,9 @@ write_progress() {
   else
     reason_code_json="null"
   fi
-  cat > "$PROGRESS_FILE" <<PEOF
+  write_data_file "$PROGRESS_FILE" <<PEOF
 {"state":"$state","from_version":"$CURRENT_VERSION","to_version":"${NEW_VERSION:-unknown}","started_at":"$STARTED_AT","updated_at":"$(date -u +%Y-%m-%dT%H:%M:%SZ)","progress_pct":$pct,"message":"$message","error":$error_json,"reason_code":$reason_code_json,"lifecycle_migration_report_available":$PROGRESS_LIFECYCLE_REPORT_AVAILABLE,"lifecycle_migration_report_download":"/api/version/ip-lifecycle-migration-report","pid":$$}
 PEOF
-  chown cidrella:cidrella "$PROGRESS_FILE" 2>/dev/null || true
 }
 
 LAST_PCT=0
@@ -265,7 +270,7 @@ cleanup() {
   # Clean up temp dir
   [ -n "$TMPDIR" ] && [ -d "$TMPDIR" ] && rm -rf "$TMPDIR"
   # Clean up preflight data dir
-  rm -rf /tmp/cidrella-preflight 2>/dev/null || true
+  [ -n "$PREFLIGHT_DATA" ] && rm -rf "$PREFLIGHT_DATA" 2>/dev/null || true
   CLEANED_UP=true
 }
 
@@ -281,7 +286,7 @@ write_failed_progress_if_needed() {
   # set -e kill the update over a status read.
   status_node="$(resolve_node "$INSTALL_LINK" || true)"
   [ -n "$status_node" ] || return 0
-  state=$("$status_node" -e '
+  state=$(as_service_user "$status_node" -e '
     const fs = require("fs");
     try {
       const s = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
@@ -294,7 +299,7 @@ write_failed_progress_if_needed() {
 
   local log_tail=""
   if [ -f "$UPDATE_LOG" ]; then
-    log_tail=$(tail -n 12 "$UPDATE_LOG" 2>/dev/null || true)
+    log_tail=$(as_service_user tail -n 12 "$UPDATE_LOG" 2>/dev/null || true)
   fi
 
   local error_msg
@@ -327,7 +332,7 @@ on_error() {
   # _plain_log; CLI mode tees the stream to the terminal as well.
   local log_tail=""
   if [ -f "$UPDATE_LOG" ]; then
-    log_tail=$(tail -n 12 "$UPDATE_LOG" 2>/dev/null || true)
+    log_tail=$(as_service_user tail -n 12 "$UPDATE_LOG" 2>/dev/null || true)
   fi
 
   # Build a multi-line error string. The UI UpdatePanel renders `error` as a
@@ -521,10 +526,10 @@ mkdir -p "$(dirname "$UPDATE_LOG")" 2>/dev/null || true
 if [ "$BOOTSTRAPPED" = true ]; then
   :
 elif [ "$FROM_API" = true ]; then
-  : > "$UPDATE_LOG" 2>/dev/null || true
+  write_data_file "$UPDATE_LOG" </dev/null 2>/dev/null || true
   exec > >(_plain_log) 2>&1
 else
-  : > "$UPDATE_LOG" 2>/dev/null || true
+  write_data_file "$UPDATE_LOG" </dev/null 2>/dev/null || true
   # stdbuf -oL forces line-buffered output on tee so the log file sees each
   # line as it happens, not after a 4KB buffer fills. Without line buffering
   # the ERR trap can race tee and read an empty/partial log.
@@ -1117,9 +1122,8 @@ ok "Native bindings present"
 # ─── Deep health probe: spawn new version on temp port with isolated data dir ─
 track_progress "validating" 60 "Probing new version..."
 info "Starting preflight probe on port $PREFLIGHT_PORT (isolated data dir)..."
-PREFLIGHT_DATA="/tmp/cidrella-preflight"
-rm -rf "$PREFLIGHT_DATA"
-mkdir -p "$PREFLIGHT_DATA"
+# A fresh name: a fixed one in /tmp could be taken first by anyone.
+PREFLIGHT_DATA=$(mktemp -d /tmp/cidrella-preflight.XXXXXX)
 chown cidrella:cidrella "$PREFLIGHT_DATA"
 
 # Start new version on temp port with throwaway data dir, so it doesn't
@@ -1209,15 +1213,13 @@ track_progress "validating" 70 "Pre-flight validated"
 track_progress "snapshotting" 75 "Snapshotting databases..."
 info "Snapshotting databases..."
 
-# Make snapshot dir (fresh, discard any previous snapshot).
-# update.sh runs as root, so mkdir+chown here make the snapshots/ tree writable
-# by the cidrella service user. Without the chown, the restore route (running
-# as cidrella) can't mkdir its sibling snapshots/pre-restore/ and hits EACCES.
-# Fix one directory up as well in case this is the first time the parent is
-# being touched. Chown of an already-correct tree is a no-op.
-rm -rf "$SNAPSHOT_DIR"
-mkdir -p "$SNAPSHOT_DIR"
-chown -R cidrella:cidrella "$DATA_DIR/snapshots"
+# A fresh snapshot dir, made by the service user (lib/data-dir.sh), which the
+# restore route also writes beside. Updaters before 0.7.0 made the tree and
+# could leave the databases as root; -h and -P change a link itself and never
+# follow one (hard links: fs.protected_hardlinks, on by default).
+chown -R -P -h cidrella:cidrella "$DATA_DIR/snapshots" 2>/dev/null || true
+chown -h cidrella:cidrella "$DATA_DIR"/cidrella.db* "$DATA_DIR/analytics.duckdb" 2>/dev/null || true
+as_service_user sh -c 'rm -rf "$1" && mkdir -p "$1"' _ "$SNAPSHOT_DIR"
 
 # SQLite: checkpoint WAL so the .db file is up to date, then copy
 if [ -f "$DATA_DIR/cidrella.db" ]; then
@@ -1228,17 +1230,17 @@ if [ -f "$DATA_DIR/cidrella.db" ]; then
     db.pragma('wal_checkpoint(TRUNCATE)');
     db.close();
   " 2>/dev/null || warn "WAL checkpoint failed (may be ok if DB was not in WAL mode)"
-  cp -a "$DATA_DIR/cidrella.db" "$SNAPSHOT_DIR/cidrella.db"
-  [ -f "$DATA_DIR/cidrella.db-wal" ] && cp -a "$DATA_DIR/cidrella.db-wal" "$SNAPSHOT_DIR/cidrella.db-wal"
-  [ -f "$DATA_DIR/cidrella.db-shm" ] && cp -a "$DATA_DIR/cidrella.db-shm" "$SNAPSHOT_DIR/cidrella.db-shm"
+  as_service_user cp -a "$DATA_DIR/cidrella.db" "$SNAPSHOT_DIR/cidrella.db"
+  [ -f "$DATA_DIR/cidrella.db-wal" ] && as_service_user cp -a "$DATA_DIR/cidrella.db-wal" "$SNAPSHOT_DIR/cidrella.db-wal"
+  [ -f "$DATA_DIR/cidrella.db-shm" ] && as_service_user cp -a "$DATA_DIR/cidrella.db-shm" "$SNAPSHOT_DIR/cidrella.db-shm"
 fi
 
 if [ -f "$DATA_DIR/analytics.duckdb" ]; then
-  cp -a "$DATA_DIR/analytics.duckdb" "$SNAPSHOT_DIR/analytics.duckdb"
+  as_service_user cp -a "$DATA_DIR/analytics.duckdb" "$SNAPSHOT_DIR/analytics.duckdb"
 fi
 
 # Record metadata
-cat > "$SNAPSHOT_DIR/metadata.json" <<META
+write_data_file "$SNAPSHOT_DIR/metadata.json" <<META
 {
   "from_version": "$CURRENT_VERSION",
   "to_version": "$NEW_VERSION",
@@ -1697,7 +1699,7 @@ discover_verify_port() {
   # Same query through the sqlite3 CLI if an operator happens to have it. A
   # cheap second chance, no longer the only one.
   if ! valid_port "$db_val" && command -v sqlite3 >/dev/null 2>&1 && [ -r "$DATA_DIR/cidrella.db" ]; then
-    db_val=$(sqlite3 "$DATA_DIR/cidrella.db" \
+    db_val=$(as_service_user sqlite3 "$DATA_DIR/cidrella.db" \
           "SELECT value FROM settings WHERE key='https_port' AND value != '' LIMIT 1" 2>/dev/null || true)
   fi
 
@@ -1872,14 +1874,15 @@ fi
 
 # Restore DB snapshots
 if [ -f "$SNAPSHOT_DIR/cidrella.db" ]; then
-  cp -a "$SNAPSHOT_DIR/cidrella.db" "$DATA_DIR/cidrella.db"
-  [ -f "$SNAPSHOT_DIR/cidrella.db-wal" ] && cp -a "$SNAPSHOT_DIR/cidrella.db-wal" "$DATA_DIR/cidrella.db-wal" || rm -f "$DATA_DIR/cidrella.db-wal"
-  [ -f "$SNAPSHOT_DIR/cidrella.db-shm" ] && cp -a "$SNAPSHOT_DIR/cidrella.db-shm" "$DATA_DIR/cidrella.db-shm" || rm -f "$DATA_DIR/cidrella.db-shm"
-  chown -R cidrella:cidrella "$DATA_DIR/cidrella.db"* 2>/dev/null || true
+  # As the service user: a link in either directory reaches nothing else.
+  # --remove-destination replaces a link at the target instead of writing
+  # through it.
+  as_service_user cp -a --remove-destination "$SNAPSHOT_DIR/cidrella.db" "$DATA_DIR/cidrella.db"
+  [ -f "$SNAPSHOT_DIR/cidrella.db-wal" ] && as_service_user cp -a --remove-destination "$SNAPSHOT_DIR/cidrella.db-wal" "$DATA_DIR/cidrella.db-wal" || as_service_user rm -f "$DATA_DIR/cidrella.db-wal"
+  [ -f "$SNAPSHOT_DIR/cidrella.db-shm" ] && as_service_user cp -a --remove-destination "$SNAPSHOT_DIR/cidrella.db-shm" "$DATA_DIR/cidrella.db-shm" || as_service_user rm -f "$DATA_DIR/cidrella.db-shm"
 fi
 if [ -f "$SNAPSHOT_DIR/analytics.duckdb" ]; then
-  cp -a "$SNAPSHOT_DIR/analytics.duckdb" "$DATA_DIR/analytics.duckdb"
-  chown cidrella:cidrella "$DATA_DIR/analytics.duckdb" 2>/dev/null || true
+  as_service_user cp -a --remove-destination "$SNAPSHOT_DIR/analytics.duckdb" "$DATA_DIR/analytics.duckdb"
 fi
 
 systemctl daemon-reload

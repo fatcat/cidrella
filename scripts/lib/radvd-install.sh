@@ -18,6 +18,9 @@ if [ "${__CIDRELLA_RADVD_LIB_LOADED:-}" = "1" ]; then
   return 0 2>/dev/null || exit 0
 fi
 __CIDRELLA_RADVD_LIB_LOADED=1
+# Data directory steps run as the service user (lib/data-dir.sh).
+# shellcheck source=scripts/lib/data-dir.sh
+source "$(dirname "${BASH_SOURCE[0]}")/data-dir.sh"
 
 # install_radvd <slot>
 # radvd_installed: is the radvd package installed.
@@ -44,7 +47,7 @@ install_radvd() {
     systemctl mask radvd >/dev/null 2>&1 || true
   fi
 
-  install -d -m 0750 -o cidrella -g cidrella "${DATA_DIR:-/var/lib/cidrella}/radvd"
+  make_data_dir "${DATA_DIR:-/var/lib/cidrella}/radvd"
   install_systemd_unit "$slot/scripts/systemd/cidrella-radvd.service" \
     /etc/systemd/system/cidrella-radvd.service >/dev/null || return 1
   return 0

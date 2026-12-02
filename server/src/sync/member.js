@@ -52,6 +52,7 @@ import { CREDENTIAL_FILE, readCredential, syncDirOf } from './credential.js';
 import { dhcpStateChanged } from './dhcp-active.js';
 import { findController } from './find-controller.js';
 import { syncFingerprint } from './identity.js';
+import { callProof, JOIN_PURPOSE } from './identity-proof.js';
 import {
   COPY_COMPLETE,
   ensureSyncTriggers,
@@ -180,6 +181,8 @@ export async function joinController(
         name: ownInstanceName(db),
         port: getHttpsPort(),
         fingerprint: syncFingerprint(dataDir),
+        // Proof that this box holds the key behind that fingerprint.
+        proof: callProof(dataDir, parsed.fingerprint, JOIN_PURPOSE),
         version: APP_VERSION,
         schema: syncStatus(db).schema,
       },

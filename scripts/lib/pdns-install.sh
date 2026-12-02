@@ -17,6 +17,9 @@ if [ "${__CIDRELLA_PDNS_LIB_LOADED:-}" = "1" ]; then
   return 0 2>/dev/null || exit 0
 fi
 __CIDRELLA_PDNS_LIB_LOADED=1
+# Data directory steps run as the service user (lib/data-dir.sh).
+# shellcheck source=scripts/lib/data-dir.sh
+source "$(dirname "${BASH_SOURCE[0]}")/data-dir.sh"
 
 PDNS_REPO_URL="https://repo.powerdns.com"
 # The series CIDRella is tested against. Authoritative 5.1.4's API refuses a
@@ -121,7 +124,7 @@ install_pdns() {
     fi
   done
 
-  install -d -m 0750 -o cidrella -g cidrella "${DATA_DIR:-/var/lib/cidrella}/pdns"
+  make_data_dir "${DATA_DIR:-/var/lib/cidrella}/pdns"
   install_systemd_unit "$slot/scripts/systemd/cidrella-pdns-auth.service" \
     /etc/systemd/system/cidrella-pdns-auth.service >/dev/null || return 1
   install_systemd_unit "$slot/scripts/systemd/cidrella-pdns-recursor.service" \

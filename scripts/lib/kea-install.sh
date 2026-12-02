@@ -17,6 +17,9 @@ if [ "${__CIDRELLA_KEA_LIB_LOADED:-}" = "1" ]; then
   return 0 2>/dev/null || exit 0
 fi
 __CIDRELLA_KEA_LIB_LOADED=1
+# Data directory steps run as the service user (lib/data-dir.sh).
+# shellcheck source=scripts/lib/data-dir.sh
+source "$(dirname "${BASH_SOURCE[0]}")/data-dir.sh"
 
 KEA_REPO_URL="https://dl.cloudsmith.io/public/isc/kea-3-0"
 KEA_KEYRING="/usr/share/keyrings/isc-kea-3-0-archive-keyring.gpg"
@@ -109,7 +112,7 @@ install_kea() {
     usermod -aG _kea cidrella || { warn "Kea: could not add cidrella to group _kea"; return 1; }
   fi
 
-  install -d -m 0750 -o cidrella -g cidrella "${DATA_DIR:-/var/lib/cidrella}/kea"
+  make_data_dir "${DATA_DIR:-/var/lib/cidrella}/kea"
   install_systemd_unit "$slot/scripts/systemd/cidrella-kea@.service" \
     /etc/systemd/system/cidrella-kea@.service >/dev/null || return 1
   return 0

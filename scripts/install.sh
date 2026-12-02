@@ -67,8 +67,21 @@ emit_event() {
   # noise; || true prevents a failure here from killing install.sh under set -e.
   mkdir -p "$dir" 2>/dev/null || true
   if [ -d "$dir" ] && [ -w "$dir" ]; then
-    printf '%s\n' "$line" >> "$dir/events.jsonl" 2>/dev/null || true
+    # Appended as the service user once it exists: on a reinstall the data
+    # directory is that user's, and a link it put there must not be followed
+    # as root (lib/data-dir.sh, which is not on disk yet here).
+    printf '%s\n' "$line" | as_service_user sh -c 'exec cat >> "$1"' _ "$dir/events.jsonl" 2>/dev/null || true
   fi
+}
+
+# Inline until the tarball is unpacked; lib/data-dir.sh defines the same
+# function and replaces this one when it is sourced.
+as_service_user() {
+  if [ "$(id -u)" -ne 0 ] || ! id "$SERVICE_USER" >/dev/null 2>&1; then
+    "$@"
+    return
+  fi
+  setpriv --reuid="$SERVICE_USER" --regid="$SERVICE_USER" --init-groups -- "$@"
 }
 
 ask_yn() {
@@ -428,13 +441,16 @@ else
   ok "User $SERVICE_USER already exists."
 fi
 
-# Create data directories. `snapshots/` is explicitly listed, update.sh
-# later writes pre-update/ under it as root, and the running cidrella
-# service writes pre-restore/ under it at restore time. Pre-seeding the
-# parent dir with cidrella ownership avoids an EACCES in the restore path
-# the first time a restore runs on a v0.4.14 host that never saw a snapshot.
-mkdir -p "$DATA_DIR"/{certs,backups,dnsmasq/{hosts.d,dhcp-hosts.d,conf.d},blocklists,geoip,anomaly/models,snapshots}
-chown -R "$SERVICE_USER:$SERVICE_USER" "$DATA_DIR"
+# Create data directories. `snapshots/` is explicitly listed: update.sh
+# writes pre-update/ under it and the running service writes pre-restore/
+# there at restore time, both as the service user. The top directory is made
+# by root (its parent is root's); everything under it by the service user,
+# since on a reinstall it is that user's and may hold links (lib/data-dir.sh).
+# chown -R does not follow links (-P is its default with -R; -h for the top).
+mkdir -p "$DATA_DIR"
+chown -h "$SERVICE_USER:$SERVICE_USER" "$DATA_DIR"
+as_service_user mkdir -p "$DATA_DIR"/{certs,backups,dnsmasq/{hosts.d,dhcp-hosts.d,conf.d},blocklists,geoip,anomaly/models,snapshots}
+chown -R -P -h "$SERVICE_USER:$SERVICE_USER" "$DATA_DIR"
 ok "Data directory: $DATA_DIR"
 
 # ═══════════════════════════════════════════════════════════
@@ -558,6 +574,8 @@ if [ -f "$INSTALL_DIR/scripts/lib/log.sh" ]; then
   # shellcheck source=scripts/lib/log.sh
   source "$INSTALL_DIR/scripts/lib/log.sh"
 fi
+# shellcheck source=scripts/lib/data-dir.sh
+source "$INSTALL_DIR/scripts/lib/data-dir.sh"
 
 # ═══════════════════════════════════════════════════════════
 # INSTALL NODE DEPENDENCIES (only if not bundled in tarball)
@@ -591,15 +609,15 @@ DNSMASQ_CONF="$DATA_DIR/dnsmasq/dnsmasq.conf"
 
 if [ "$DNSMASQ_MODE" = "own" ]; then
   if [ ! -f "$DNSMASQ_CONF" ] || ask_yn "Overwrite existing dnsmasq config?"; then
-    cp "$INSTALL_DIR/dnsmasq/dnsmasq.conf.default" "$DNSMASQ_CONF"
-    # Replace /data/ paths with native data dir
-    sed -i "s|/data/|${DATA_DIR}/|g" "$DNSMASQ_CONF"
+    # Written as the service user: a reinstall runs over a data directory
+    # it owns (lib/data-dir.sh). /data/ paths become the native data dir.
+    sed "s|/data/|${DATA_DIR}/|g" "$INSTALL_DIR/dnsmasq/dnsmasq.conf.default" |
+      write_data_file "$DNSMASQ_CONF"
     ok "dnsmasq config written to $DNSMASQ_CONF"
   fi
 
   # Ensure log and pid files exist
-  touch "$DATA_DIR/dnsmasq/dnsmasq.log"
-  touch "$DATA_DIR/dnsmasq/dnsmasq.pid"
+  as_service_user touch "$DATA_DIR/dnsmasq/dnsmasq.log" "$DATA_DIR/dnsmasq/dnsmasq.pid"
   if [ -f "$INSTALL_DIR/scripts/lib/dnsmasq-perms.sh" ]; then
     # shellcheck source=scripts/lib/dnsmasq-perms.sh
     source "$INSTALL_DIR/scripts/lib/dnsmasq-perms.sh"

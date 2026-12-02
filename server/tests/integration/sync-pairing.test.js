@@ -6,6 +6,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import express from 'express';
+import crypto from 'crypto';
 import fs from 'fs';
 import https from 'https';
 import path from 'path';
@@ -14,8 +15,9 @@ const { setupTestDb, cleanupTestDb, enableIpv6 } = await import('../helpers/test
 const { databaseThrough, LATEST_MIGRATION } = await import('../helpers/migrations.js');
 const { listenLocal } = await import('../helpers/free-port.js');
 const { default: syncRoutes } = await import('../../src/routes/sync.js');
-const { ensureSyncIdentity } = await import('../../src/sync/identity.js');
-const { estateTables, GUARD_MESSAGE, MEMBER, storedMode, syncStatus } =
+const { ensureSyncIdentity, syncFingerprint } = await import('../../src/sync/identity.js');
+const proofs = await import('../../src/sync/identity-proof.js');
+const { estateTables, GUARD_MESSAGE, MEMBER, readSyncState, storedMode, syncStatus } =
   await import('../../src/sync/log.js');
 const { controllerOf } = await import('../../src/sync/mode.js');
 const { joinController, JoinError, sendOutbox, syncOnce } =
@@ -109,6 +111,91 @@ describe('joining a controller', () => {
     });
     box.db.prepare('DELETE FROM schema_version WHERE version = ?').run(LATEST_MIGRATION + 1);
     await expect(join(box, joinToken)).resolves.toMatchObject({ controller: {} });
+  });
+});
+
+describe('a join that names an identity (SEC-070-02)', () => {
+  const { callProof, JOIN_PURPOSE } = proofs;
+  // A join request as a box would send it, with `over` changed.
+  const joinBody = (box, over = {}) => ({
+    token: token(),
+    instance_id: readSyncState(box.db, 'instance_id') ?? crypto.randomUUID(),
+    name: 'by-hand',
+    port: 8443,
+    fingerprint: syncFingerprint(box.dir),
+    proof: callProof(box.dir, identity.fingerprint, JOIN_PURPOSE),
+    version: 'test',
+    schema: syncStatus(controller).schema,
+    ...over,
+  });
+  const send = async (body) => {
+    const { syncRequest } = await import('../../src/utils/sync-client.js');
+    const response = await syncRequest({
+      address: '127.0.0.1',
+      port,
+      fingerprint: identity.fingerprint,
+      method: 'POST',
+      path: '/api/sync/join',
+      body,
+    });
+    return { status: response.status, body: JSON.parse(response.body.toString('utf8')) };
+  };
+  const rows = () => listInstances(controller).filter((row) => !row.is_controller);
+
+  it('refuses a box that does not prove it holds the key behind its fingerprint', async () => {
+    const box = newBox();
+    const other = newBox();
+    const before = rows().length;
+    for (const proof of [
+      undefined,
+      'nonsense',
+      callProof(other.dir, identity.fingerprint, JOIN_PURPOSE),
+    ]) {
+      const refused = await send(joinBody(box, { proof }));
+      expect(refused).toMatchObject({ status: 403, body: { code: 'identity_unproven' } });
+    }
+    // A proof made for another purpose, or for another controller, is not one.
+    for (const proof of [
+      callProof(box.dir, identity.fingerprint, 'logs'),
+      callProof(box.dir, 'ab'.repeat(32), JOIN_PURPOSE),
+    ]) {
+      expect((await send(joinBody(box, { proof }))).body.code).toBe('identity_unproven');
+    }
+    expect(rows()).toHaveLength(before);
+  });
+
+  it('refuses a join that takes over a listed instance, and keeps the token', async () => {
+    const real = newBox();
+    await join(real);
+    const realId = readSyncState(real.db, 'instance_id');
+    const realRow = rows().find((row) => row.instance_id === realId);
+    const intruder = newBox();
+
+    // Its ID with the intruder's own, proven identity.
+    const tokenKept = token();
+    const asIt = await send(joinBody(intruder, { instance_id: realId, token: tokenKept }));
+    expect(asIt).toMatchObject({ status: 409, body: { code: 'already_listed' } });
+    // Its fingerprint under a new ID: the intruder cannot prove it.
+    const itsKey = await send(
+      joinBody(intruder, { instance_id: crypto.randomUUID(), fingerprint: realRow.fingerprint }),
+    );
+    expect(itsKey.body.code).toBe('identity_unproven');
+
+    // The real member's row and credential are untouched.
+    expect(rows().find((row) => row.instance_id === realId)).toEqual(realRow);
+    await expect(syncOnce(real.db)).resolves.toBeTruthy();
+    // The refused token is still good.
+    expect((await send(joinBody(intruder, { token: tokenKept }))).status).toBe(200);
+  });
+
+  it('lets a box join again under its own ID with the identity it had', async () => {
+    const box = newBox();
+    await join(box);
+    const again = await send(joinBody(box));
+    expect(again.status).toBe(200);
+    expect(
+      rows().filter((row) => row.instance_id === readSyncState(box.db, 'instance_id')),
+    ).toHaveLength(1);
   });
 });
 

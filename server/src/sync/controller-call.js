@@ -38,6 +38,8 @@ export const SERVICES_HEADER = 'x-cidrella-services';
 export const FENCED = 'fenced';
 export const NOT_CONTROLLER = 'not_controller';
 export const STALE_EPOCH = 'stale_epoch';
+// A controller was told of a takeover that the named instance does not confirm.
+export const UNCONFIRMED_TAKEOVER = 'unconfirmed_takeover';
 
 // No estate gets this far above an epoch in one step: each promotion adds one.
 // A request that names more is refused, never stored.

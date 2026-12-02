@@ -265,7 +265,9 @@ describe('a member that was behind on DHCP and takes over (P6-03)', () => {
     expect(servesDhcpHere(b.db)).toBe(true);
 
     // A controller frozen for a handover waits for the member it named, and
-    // for nobody else: a request naming another instance fences it (P6-08).
+    // for nobody else (P6-08): a request naming another instance is weighed
+    // at once. The instance it names is gone, so nothing confirms the
+    // takeover and the controller stays (SEC-070-01).
     await syncOnce(b.db);
     // The dead controller is still owed its notice, which holds a handover back.
     setTakeoverNotice(a.db, null);
@@ -276,8 +278,8 @@ describe('a member that was behind on DHCP and takes over (P6-03)', () => {
       [EPOCH_HEADER]: '3',
       [CONTROLLER_HEADER]: c.id,
     });
-    expect(other.body.code).toBe('fenced');
-    expect(fencedState(a.db)).toMatchObject({ by_name: 'ctl-t', told_by: 'beta-t' });
+    expect(other.body.code).toBe('unconfirmed_takeover');
+    expect(isFenced(a.db)).toBe(false);
   }, 30_000);
 });
 
@@ -290,6 +292,18 @@ describe('a controller, its members, and a fencing with no controller left (P6-0
       [EPOCH_HEADER]: String(epoch),
       [CONTROLLER_HEADER]: named.id,
     });
+  // `one` answers hello as the controller at `epoch` until the returned undo,
+  // standing for an instance that took over: the controller only steps down
+  // when the instance named confirms it (SEC-070-01).
+  const posingAsController = (one, epoch) => {
+    const was = { mode: readSyncState(one.db, 'mode'), epoch: readSyncState(one.db, 'epoch') };
+    writeSyncState(one.db, 'mode', CONTROLLER);
+    writeSyncState(one.db, 'epoch', String(epoch));
+    return () => {
+      writeSyncState(one.db, 'mode', was.mode);
+      writeSyncState(one.db, 'epoch', was.epoch);
+    };
+  };
   beforeAll(async () => {
     [c, a, b] = await estate('ctl-f', 'alpha-f', 'beta-f');
     // Alpha is further along than beta, by the controller's count.
@@ -361,14 +375,47 @@ describe('a controller, its members, and a fencing with no controller left (P6-0
     expect(epochOf(c)).toBe(1);
   });
 
+  it('stays the controller when the instance named does not confirm the takeover (SEC-070-01)', async () => {
+    // A member credential alone, naming an instance that never took over.
+    const refused = await claim(b, 2, a);
+    expect(refused.status).toBe(409);
+    expect(refused.body.code).toBe('unconfirmed_takeover');
+    // Nor on the fence route, by the caller's own word.
+    const told = await syncRequest({
+      address: '127.0.0.1',
+      port: c.port,
+      fingerprint: c.identity.fingerprint,
+      method: 'POST',
+      path: '/api/sync/fence',
+      credential: readCredential(b.db),
+      body: { epoch: 2 },
+    });
+    expect(told.status).toBe(409);
+    expect(JSON.parse(told.body.toString('utf8')).code).toBe('unconfirmed_takeover');
+    // Nor naming an instance that is not on the list.
+    expect((await claim(b, 2, { id: '00000000-0000-4000-8000-000000000000' })).body.code).toBe(
+      'unconfirmed_takeover',
+    );
+    expect(storedMode(c.db)).toBe(CONTROLLER);
+    expect(isFenced(c.db)).toBe(false);
+    expect(epochOf(c)).toBe(1);
+  });
+
   it('records who said so beside who was named, and reports from the lower cursor', async () => {
     expect(rowOf(c, a).cursor).toBeGreaterThan(rowOf(c, b).cursor);
-    // Beta names alpha, which never took over.
-    const fencedBy = await claim(b, 2, a);
+    // Beta names alpha, which took over at epoch 3 (the refused claims above
+    // asked about 2) and says so when asked.
+    const undo = posingAsController(a, 3);
+    let fencedBy;
+    try {
+      fencedBy = await claim(b, 3, a);
+    } finally {
+      undo();
+    }
     expect(fencedBy.status).toBe(409);
     expect(fencedBy.body.code).toBe('fenced');
     expect(fencedState(c.db)).toMatchObject({
-      epoch: 2,
+      epoch: 3,
       by_name: 'alpha-f',
       told_by: 'beta-f',
       told_by_instance_id: b.id,
@@ -402,27 +449,27 @@ describe('a controller, its members, and a fencing with no controller left (P6-0
     expect(storedMode(c.db)).toBe(CONTROLLER);
     expect(isFenced(c.db)).toBe(false);
     // Above its own epoch and the one it was fenced at.
-    expect(epochOf(c)).toBe(3);
+    expect(epochOf(c)).toBe(4);
     // The instance named as having replaced it is owed the word, in case it
     // is a controller when it comes back. This one is a member: it just hears.
     // It answers, so it has heard already.
     expect(takeoverNotice(c.db)).toBeNull();
-    expect(auditOf(c, 'controller_fence_told')).toMatchObject({ to: 'alpha-f', epoch: 3 });
+    expect(auditOf(c, 'controller_fence_told')).toMatchObject({ to: 'alpha-f', epoch: 4 });
     expect(auditOf(c, 'controller_taken_back')).toMatchObject({
-      epoch: 3,
+      epoch: 4,
       fenced_by: 'alpha-f',
-      fenced_at_epoch: 2,
+      fenced_at_epoch: 3,
     });
     expect(reboot(c).started).toBeNull();
     expect((await write(c, '1,2')).status).toBe(200);
     expect((await api(c).get('/api/instances')).body.promotion.fenced).toBeNull();
 
     // Its members carry on from their cursors: it is the log they copied.
-    expect((await changesFor(a, c)).header).toMatchObject({ snapshot: false, epoch: 3 });
+    expect((await changesFor(a, c)).header).toMatchObject({ snapshot: false, epoch: 4 });
     await syncOnce(a.db);
     await syncOnce(b.db);
     expect(readSetting(a.db, 'map_home')).toBe('1,2');
-    expect(epochOf(a)).toBe(3);
+    expect(epochOf(a)).toBe(4);
     expect(dataOfRecord(a.db)).toEqual(dataOfRecord(c.db));
     expect(dataOfRecord(b.db)).toEqual(dataOfRecord(c.db));
   });
@@ -458,8 +505,13 @@ describe('a controller, its members, and a fencing with no controller left (P6-0
     expect(reportsOf(c)).toHaveLength(1);
     const [firstSnapshot] = snapshotsOf(c);
     await new Promise((resolve) => setTimeout(resolve, 5));
-    expect((await claim(b, 4, b)).body.code).toBe('fenced');
-    expect(fencedState(c.db)).toMatchObject({ epoch: 4, by_name: 'beta-f', told_by: 'beta-f' });
+    const undo = posingAsController(b, 5);
+    try {
+      expect((await claim(b, 5, b)).body.code).toBe('fenced');
+    } finally {
+      undo();
+    }
+    expect(fencedState(c.db)).toMatchObject({ epoch: 5, by_name: 'beta-f', told_by: 'beta-f' });
     expect(snapshotsOf(c)).toHaveLength(2);
     expect(reportsOf(c)).toHaveLength(2);
     expect(snapshotsOf(c)).toContain(firstSnapshot);
@@ -467,12 +519,19 @@ describe('a controller, its members, and a fencing with no controller left (P6-0
     expect(path.basename(preDemotionSnapshotPath(c.db))).toBe(snapshotsOf(c)[1]);
     expect(fencedState(c.db).snapshot).toBe(snapshotsOf(c)[1]);
     const served = JSON.parse((await api(c).get('/api/instances/divergence-report')).text);
-    expect(served.epoch).toBe(4);
+    expect(served.epoch).toBe(5);
     // No more than three of each are kept.
-    for (const epoch of [6, 8, 10]) {
-      await promoteSelf(c).expect(200);
+    for (let round = 0; round < 3; round++) {
+      const back = await promoteSelf(c);
+      expect(back.body).toMatchObject({ restarting: true });
       await new Promise((resolve) => setTimeout(resolve, 5));
-      await claim(b, epoch, b);
+      const epoch = epochOf(c) + 1;
+      const undo = posingAsController(b, epoch);
+      try {
+        expect((await claim(b, epoch, b)).body.code).toBe('fenced');
+      } finally {
+        undo();
+      }
     }
     expect(snapshotsOf(c)).toHaveLength(3);
     expect(reportsOf(c)).toHaveLength(3);

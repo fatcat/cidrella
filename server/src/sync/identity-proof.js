@@ -58,6 +58,9 @@ export function provenFingerprint(header, own) {
  */
 export const CALL_PROOF_HEADER = 'x-cidrella-call-proof';
 export const CALL_PROOF_MS = 60_000;
+// What a joining box signs: that it holds the key behind the fingerprint it
+// gives the controller (SEC-070-02).
+export const JOIN_PURPOSE = 'join';
 
 const callText = (to, purpose, at) => Buffer.from(`cidrella-sync-call\n${to}\n${purpose}\n${at}`);
 

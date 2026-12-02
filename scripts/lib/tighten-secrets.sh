@@ -24,9 +24,18 @@ if [ "${__CIDRELLA_TIGHTEN_SECRETS_LIB_LOADED:-}" = "1" ]; then
   return 0 2>/dev/null || exit 0
 fi
 __CIDRELLA_TIGHTEN_SECRETS_LIB_LOADED=1
+# Data directory steps run as the service user (lib/data-dir.sh).
+# shellcheck source=scripts/lib/data-dir.sh
+source "$(dirname "${BASH_SOURCE[0]}")/data-dir.sh"
 
 tighten_secrets() {
   local data_dir="${1:-/var/lib/cidrella}"
+  # chmod follows links, and the service user owns every path here: run as
+  # that user, so a link planted in its directory reaches nothing else.
+  if [ "$(id -u)" -eq 0 ] && id "$CIDRELLA_SERVICE_USER" >/dev/null 2>&1; then
+    as_service_user bash -c 'source "$1"; tighten_secrets "$2"' _ "${BASH_SOURCE[0]}" "$data_dir"
+    return
+  fi
 
   # SQLite DB + WAL/shm sidecars
   chmod 600 "$data_dir/cidrella.db"     2>/dev/null || true

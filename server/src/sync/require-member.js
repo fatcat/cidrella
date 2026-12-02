@@ -14,6 +14,7 @@ import {
   FENCED,
   NOT_CONTROLLER,
   STALE_EPOCH,
+  UNCONFIRMED_TAKEOVER,
   knownEpoch,
 } from './controller-call.js';
 import { syncFingerprint } from './identity.js';
@@ -23,9 +24,10 @@ import {
   provenCall,
   provenFingerprint,
 } from './identity-proof.js';
-import { syncStatus } from './log.js';
+import { CONTROLLER, storedMode, syncStatus } from './log.js';
 import { controllerOf, isFenced, isMember } from './mode.js';
 import { handoverFreeze } from './promotion-state.js';
+import { confirmsTakeover } from './find-controller.js';
 
 // How long a controller frozen for a handover waits for the member it named
 // to say it took over, before another instance's word for it is enough.
@@ -153,21 +155,24 @@ export function epochOfRequest(req) {
  * The fencing rule, after requireMember on a controller. Every answer names
  * this controller's epoch. A request from a listed instance that names a
  * higher one means another instance has taken over: this box stops being the
- * controller here and now (`fence`, services/controller-promotion.js) and
- * says so. The request names the instance that took over, which may not be
- * the caller: a member that follows it is enough to fence the old one. The
- * caller is known by its credential and the named instance only by the
- * caller's word, so both are handed to `fence`.
+ * controller (`fence`, services/controller-promotion.js) and says so. The
+ * request names the instance that took over, which may not be the caller: a
+ * member that follows it is enough to tell the old one. But the caller's word
+ * is not enough to act on (SEC-070-01): this box first asks the named
+ * instance, over a connection pinned to its certificate, and steps down only
+ * when it answers that it is the controller at that epoch or a newer one
+ * (confirmsTakeover, sync/find-controller.js). Until then the request is
+ * refused and this box stays the controller.
  *
  * Two requests are not acted on. One naming an epoch no promotion could have
  * reached is refused. And while this controller is frozen for a handover, a
  * request that names the member it is handing over to is told to ask around:
  * that member has taken over and its own notice, which carries the
  * credential this box comes back with, is on its way. After
- * HANDOVER_WAIT_MS the caller's word is enough.
+ * HANDOVER_WAIT_MS the named instance's answer is enough.
  */
 export function epochGate(fence) {
-  return (req, res, next) => {
+  return async (req, res, next) => {
     const db = getDb();
     const own = syncStatus(db).epoch;
     res.set(EPOCH_HEADER, String(own));
@@ -193,8 +198,17 @@ export function epochGate(fence) {
         code: NOT_CONTROLLER,
       });
     }
+    if (!(await confirmsTakeover(db, named, theirs))) {
+      return res.status(409).json({
+        error:
+          `This controller runs at epoch ${own}, and no instance it can reach answers ` +
+          `as the controller at epoch ${theirs}.`,
+        code: UNCONFIRMED_TAKEOVER,
+      });
+    }
     const by = memberByInstanceId(db, named);
-    fence(db, { epoch: theirs, by, toldBy: req.member });
+    // The answer took a moment: another request may have settled it.
+    if (storedMode(db) === CONTROLLER) fence(db, { epoch: theirs, by, toldBy: req.member });
     res.status(409).json({
       error:
         `${by?.name || 'Another instance'} is the controller at a newer epoch: ` +

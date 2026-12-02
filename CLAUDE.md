@@ -210,7 +210,10 @@ Iterate locally; the test LXC is for release-upgrade validation, not day-to-day 
   client, used by `privileged.js` alone), `createLog` in `ipc/log.js` (a process's log lines),
   `ensure_service_user` in `scripts/lib/systemd-install.sh` (a system account for a unit;
   `install_polkit_rule` beside it swaps a polkit rule in whole, since polkit reloads on the first
-  write), `runDbTask` in
+  write), `as_service_user`, `write_data_file` and `append_data_file` in
+  `scripts/lib/data-dir.sh` (every step a root script takes in `/var/lib/cidrella`: it runs as
+  the service user, whose directory it is, so a link planted there is never followed as root;
+  `rollback.sh` keeps its own copy because it must stay standalone), `runDbTask` in
   `utils/db-worker/index.js` (slow SQL in a worker thread with its own connection; a task is a
   function in `db-worker/tasks.js`), `recountBlocklistDomains` and `storedBlocklistDomainCount`
   in `utils/blocklist.js` (the enabled-domain count, recounted in the worker and stored; the
@@ -316,7 +319,8 @@ Iterate locally; the test LXC is for release-upgrade validation, not day-to-day 
   to another after the join: they carry the epoch, so never call `syncRequest` directly for
   one; `callMemberAsController` for a controller reading from a member, which holds no credential
   for it: it adds a call proof, `callProof`/`provenCall` in `sync/identity-proof.js`, time and
-  purpose bound, checked by `fromOwnController(purpose)` in `sync/require-member.js`), `reachableMembers` in `models/sync-instance.js` (every member with the address it is called at), `utils/log-source.js` (every daemon-log read for a viewer, here or for the controller: `logFor`, `logSources`, `readBacklog`, `readSince`, `LOG_PURPOSE`), `findController` in `sync/find-controller.js`, `isFenced` and `handoverTarget` in
+  purpose bound, checked by `fromOwnController(purpose)` in `sync/require-member.js`), `reachableMembers` in `models/sync-instance.js` (every member with the address it is called at), `utils/log-source.js` (every daemon-log read for a viewer, here or for the controller: `logFor`, `logSources`, `readBacklog`, `readSince`, `LOG_PURPOSE`), `findController` in `sync/find-controller.js` (and `confirmsTakeover` there: a controller
+  steps down only when the instance named answers as the controller at the newer epoch), `isFenced` and `handoverTarget` in
   `sync/mode.js`, `followingRefusal` in `models/sync-instance.js` (is a member following closely
   enough to be given DHCP or the controller role), `takeOutboxRows` in `sync/outbox-intake.js`,
   tests' `tests/helpers/instances.js` (several instances serving routes in one process),

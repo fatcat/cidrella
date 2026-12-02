@@ -121,7 +121,12 @@ save_key_state() {
     return 1
   }
 
+  # The data directory is the service user's: anything could sit at the temp
+  # name. Remove it (rm never follows a link) and create it anew, refusing
+  # one that appears in between ('wx' is O_CREAT|O_EXCL), 0600 from the start.
+  # Where the file itself should live is SEC-070-09.
   local tmp="${KEY_STATE_FILE}.tmp.$$"
+  rm -f "$tmp"
   KEY_STATE_MAX="$max_seen" KEY_STATE_PRI="$primary" KEY_STATE_BG="$break_glass" \
   KEY_STATE_APPLIED="$applied_at" KEY_STATE_OUT="$tmp" "$node_bin" -e "
     const fs = require('fs');
@@ -131,14 +136,16 @@ save_key_state() {
       break_glass_pubkey: process.env.KEY_STATE_BG || null,
       last_rotation_applied_at: process.env.KEY_STATE_APPLIED,
     };
-    fs.writeFileSync(process.env.KEY_STATE_OUT, JSON.stringify(state, null, 2) + '\n');
+    fs.writeFileSync(process.env.KEY_STATE_OUT, JSON.stringify(state, null, 2) + '\n', {
+      flag: 'wx',
+      mode: 0o600,
+    });
   " || {
     rm -f "$tmp"
     err "Failed to write $KEY_STATE_FILE"
     return 1
   }
   mv -f "$tmp" "$KEY_STATE_FILE"
-  chmod 600 "$KEY_STATE_FILE" 2>/dev/null || true
 
   KEY_STATE_MAX_SEEN="$max_seen"
   KEY_STATE_PRIMARY="$primary"

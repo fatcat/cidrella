@@ -35,6 +35,7 @@ cidrella.pub
 cidrella-break-glass.pub
 
 # Shared shell libraries sourced by install/update/rollback
+lib/data-dir.sh
 lib/dnsmasq-perms.sh
 lib/kea-install.sh
 lib/pdns-install.sh

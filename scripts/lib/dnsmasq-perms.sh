@@ -22,6 +22,15 @@ repair_dnsmasq_log_permissions() {
   # stack is PowerDNS + Kea there is no log, and an empty one made here is
   # deleted again by the web app's next start.
   [ -f "$log_file" ] || return 0
-  chgrp cidrella "$log_file" 2>/dev/null || true
-  chmod 0640 "$log_file" 2>/dev/null || true
+  # The log is dnsmasq's, so this runs as root, and the directory it is in is
+  # the service user's, who could put a link in its place: chgrp and chmod
+  # would follow it to any file (SEC-070-03). Open it without following a
+  # link and change what was opened. perl is in perl-base, always installed.
+  perl -MFcntl -e '
+    sysopen(my $fh, $ARGV[0], O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or exit 0;
+    -f $fh or exit 0;
+    my $gid = getgrnam("cidrella");
+    chown(-1, $gid, $fh) if defined $gid;
+    chmod(0640, $fh);
+  ' "$log_file" 2>/dev/null || true
 }

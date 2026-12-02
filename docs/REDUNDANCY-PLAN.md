@@ -158,7 +158,9 @@ tables and the blocklist cache).
 - The controller makes a **join token**: one use, 15 minutes, carrying the controller's
   sync-cert fingerprint, so there is no trust on first use. The member exchanges it for a
   per-instance credential, stored hashed like `api_tokens` and replicated so a promoted
-  controller knows the others.
+  controller knows the others. The join carries a call proof (purpose `join`) made with the
+  joining box's sync identity, so the fingerprint it gives is one whose key it holds; a join
+  naming an instance ID or fingerprint already listed under another identity is refused.
 - `utils/sync-client.js`: the only client allowed to call a private address with a pinned
   certificate. `utils/url-guard.js` stays as it is for everything else.
 - The channel carries password hashes and TOTP secrets, because an admin must be able to sign
@@ -206,7 +208,10 @@ deciding setting written last, recovery at boot.
 - **Forced promotion** (old controller dead): typed confirmation showing the member's last
   sync time; epoch+1; taking over DHCP is a second confirmation that the old one is off.
 - **Fencing**: every request carries the epoch. A controller that sees a higher one stops
-  taking writes and stops DHCP. Members follow the highest epoch presented under a pinned
+  taking writes and stops DHCP, but only once the instance named as having taken over answers
+  `hello`, over a connection pinned to its certificate, as the controller at that epoch or a
+  newer one (`confirmsTakeover` in `sync/find-controller.js`). A credential says who is
+  calling, not that anyone took over. Members follow the highest epoch presented under a pinned
   certificate, found by trying the addresses in `sync_instances`.
 - **Returning old controller**: fences itself, saves its database as a pre-demotion snapshot
   with a report of changes no member had received, then syncs from the new controller. No

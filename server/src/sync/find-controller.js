@@ -32,6 +32,7 @@ import {
 import { readCredential } from './credential.js';
 import { IDENTITY_HEADER, identityProof } from './identity-proof.js';
 import { controllerOf } from './mode.js';
+import { instancePeer } from '../models/sync-instance.js';
 
 const HELLO_TIMEOUT_MS = 5_000;
 
@@ -164,4 +165,34 @@ export async function findController(db) {
       `following it instead of ${current.name}`,
   );
   return followed;
+}
+
+// A takeover claim is checked once in a while, not on every request that
+// makes it: each check is a call to another instance.
+const CLAIM_CHECK_MS = 30_000;
+const claimChecks = new Map();
+
+/**
+ * Does the listed instance `instanceId` answer, over a connection pinned to
+ * its certificate, that it is the controller at `epoch` or a newer one?
+ * Resolves true or false, never rejects. A controller steps down on this, not
+ * on what a caller says (SEC-070-01): any member holds a credential, and a
+ * credential is not a takeover. One check per claim at a time, and its answer
+ * is kept for CLAIM_CHECK_MS.
+ */
+export function confirmsTakeover(db, instanceId, epoch) {
+  const peer = instancePeer(db, instanceId);
+  if (!peer || !Number.isSafeInteger(epoch)) return Promise.resolve(false);
+  const key = `${db.name}|${instanceId}|${epoch}`;
+  const kept = claimChecks.get(key);
+  if (kept && Date.now() - kept.at < CLAIM_CHECK_MS) return kept.result;
+  const result = hello(db, peer, readCredential(db)).then(
+    (answer) =>
+      Boolean(answer) && !answer.stranger && answer.mode === CONTROLLER && answer.epoch >= epoch,
+  );
+  claimChecks.set(key, { at: Date.now(), result });
+  for (const [old, check] of claimChecks) {
+    if (Date.now() - check.at >= CLAIM_CHECK_MS) claimChecks.delete(old);
+  }
+  return result;
 }
