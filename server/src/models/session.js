@@ -20,15 +20,13 @@ import crypto from 'crypto';
 import { getSetting } from '../db/init.js';
 import { insertAuditRow } from './audit-log.js';
 import { canonicalizeIp } from '../utils/address.js';
-import { sqlTime } from '../utils/sql-time.js';
+import { sqlTime, sqlTimeMs } from '../utils/sql-time.js';
+import { MEMBER, storedMode } from '../sync/log.js';
+import * as User from './user.js';
 
 export const SESSION_LIFETIME_MS = 24 * 60 * 60 * 1000;
 export const IDLE_TIMEOUT_CHOICES = [0, 15, 30, 60];
 const USER_AGENT_MAX = 256;
-
-function parseSqlTime(text) {
-  return new Date(`${text.replace(' ', 'T')}Z`).getTime();
-}
 
 /** The inactivity limit in milliseconds; 0 when there is none. */
 export function idleTimeoutMs() {
@@ -67,17 +65,17 @@ export function getSession(db, id) {
 export function sessionEndReason(session, now = Date.now(), idleMs = idleTimeoutMs()) {
   if (!session) return 'revoked';
   if (session.ended_at) return session.end_reason || 'revoked';
-  if (now >= parseSqlTime(session.expires_at)) return 'expired';
-  if (idleMs > 0 && now - parseSqlTime(session.last_activity_at) >= idleMs) return 'idle';
+  if (now >= sqlTimeMs(session.expires_at)) return 'expired';
+  if (idleMs > 0 && now - sqlTimeMs(session.last_activity_at) >= idleMs) return 'idle';
   return null;
 }
 
 /** The deadlines the client counts down to, in whole seconds from now. */
 export function sessionTimes(session, now = Date.now(), idleMs = idleTimeoutMs()) {
-  const expiresIn = Math.max(0, Math.floor((parseSqlTime(session.expires_at) - now) / 1000));
+  const expiresIn = Math.max(0, Math.floor((sqlTimeMs(session.expires_at) - now) / 1000));
   const idleRemaining =
     idleMs > 0
-      ? Math.max(0, Math.floor((parseSqlTime(session.last_activity_at) + idleMs - now) / 1000))
+      ? Math.max(0, Math.floor((sqlTimeMs(session.last_activity_at) + idleMs - now) / 1000))
       : null;
   return {
     idle_timeout_seconds: idleMs / 1000,
@@ -114,7 +112,22 @@ export function endSession(db, id, reason, { actorId = null } = {}) {
   return true;
 }
 
-/** End every live session of a user, but `except` (the caller's own). */
+/**
+ * Why a member ends `session` for its `user` row: the sessions were ended
+ * on the controller (endUserSessions) no earlier than this one began. Null
+ * while it counts. A member's sessions are its own, so the controller cannot
+ * end them, but the user row reaches every member.
+ */
+export function endedForUser(session, user) {
+  if (!user?.sessions_ended_at) return null;
+  const began = sqlTimeMs(session.created_at);
+  return began <= sqlTimeMs(user.sessions_ended_at) ? user.sessions_end_reason || 'revoked' : null;
+}
+
+/**
+ * End every live session of a user, but `except` (the caller's own). On the
+ * controller the user row says so too, for the members (endedForUser).
+ */
 export function endUserSessions(db, userId, reason, { except = null, actorId = null } = {}) {
   const live = db
     .prepare('SELECT * FROM sessions WHERE user_id = ? AND ended_at IS NULL')
@@ -128,6 +141,10 @@ export function endUserSessions(db, userId, reason, { except = null, actorId = n
     for (const session of live) {
       end.run(at, reason, session.id);
       auditEnded(db, session, reason, actorId);
+    }
+    // A member writes no user row; its own sessions are ended on its own.
+    if (storedMode(db) !== MEMBER) {
+      User.markSessionsEnded(db, userId, at, reason);
     }
   })();
   return live.length;

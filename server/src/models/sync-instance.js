@@ -8,6 +8,7 @@ import os from 'os';
 import { readSyncState, syncHead, syncStatus, writeSyncState } from '../sync/log.js';
 import { canonicalizeIp } from '../utils/address.js';
 import { normalizeDuid } from '../utils/duid.js';
+import { findSubnetForIp } from '../utils/ip-sync.js';
 
 export const JOIN_TOKEN_MINUTES = 15;
 const JOIN_PREFIX = 'cj1';
@@ -48,6 +49,33 @@ function cleanAddresses(addresses) {
     // Link-local is no use to a client on another link.
     .filter((address) => address && !/^fe[89ab]/i.test(address));
   return JSON.stringify([...new Set(out)].slice(0, MAX_DNS_ADDRESSES));
+}
+
+/**
+ * The addresses of `reported` that a member may be given out at as a DNS
+ * server (SEC-070-04): the one the controller reaches it at, the one it
+ * called from (`callerAddress`), and any inside a network CIDRella manages.
+ * Anything else, a public address or another estate's, would be handed to
+ * every DHCP client, and would count as CIDRella's own in rogue DHCP checks
+ * (instanceAddressSet).
+ */
+export function plausibleDnsAddresses(db, memberId, reported, callerAddress) {
+  const row = db.prepare('SELECT address FROM sync_instances WHERE id = ?').get(memberId);
+  const own = new Set(
+    [row?.address, callerAddress]
+      .map((address) => address && canonicalizeIp(String(address).replace(/^::ffff:/, '')))
+      .filter(Boolean),
+  );
+  return (Array.isArray(reported) ? reported : []).filter((address) => {
+    const canonical = canonicalizeIp(String(address));
+    if (!canonical) return false;
+    if (own.has(canonical)) return true;
+    try {
+      return Boolean(findSubnetForIp(db, canonical));
+    } catch {
+      return false;
+    }
+  });
 }
 
 /** Record the addresses an instance answers DNS on. True when they changed. */

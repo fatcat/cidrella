@@ -188,14 +188,16 @@ export async function joinController(
       },
     });
   } catch (err) {
-    if (err.code === 'pin_mismatch') {
-      throw new JoinError(
-        'pin_mismatch',
-        `${controller.address}:${port} is not the CIDRella this join token came from. ` +
-          'Check the address and port, or copy the token again.',
-      );
-    }
-    throw new JoinError('unreachable', err.message);
+    // One answer for every way of not reaching it: told apart, a refused
+    // connection, a timeout and someone else's certificate would say what
+    // listens at any address and port asked about (SEC-070-08). The log says
+    // which.
+    console.warn(`[sync] join ${controller.address}:${port}: ${err.code}: ${err.message}`);
+    throw new JoinError(
+      'unreachable',
+      `The CIDRella this join token came from did not answer at ${controller.address}:${port}. ` +
+        'Check the address and port and that it is running, or copy the token again.',
+    );
   }
   const answer = jsonBody(joined);
   if (joined.status !== 200 || !answer.credential) {

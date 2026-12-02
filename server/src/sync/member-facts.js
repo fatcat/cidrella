@@ -17,6 +17,7 @@
  * else hears them. recordDnsQueryLiveness only does so for a sighting that is
  * still current, and only for an address inside a managed network.
  */
+import { hourlyBudget } from './hourly-budget.js';
 import { canonicalizeIp, parseIp } from '../utils/address.js';
 import { isClientMac } from '../utils/ip.js';
 import { sqlTime } from '../utils/sql-time.js';
@@ -34,28 +35,11 @@ const text = (value, max) => (typeof value === 'string' && value.length <= max ?
 // data of record and goes out to every member, and an IPv6 network never
 // runs out of addresses to name.
 export const NEW_ROWS_PER_HOUR = 2000;
-const HOUR_MS = 3_600_000;
-const budgets = new Map();
-
-function mayAddRow(member, now = Date.now()) {
-  let budget = budgets.get(member);
-  if (!budget || now - budget.since >= HOUR_MS) {
-    budget = { since: now, used: 0 };
-    budgets.set(member, budget);
-  }
-  if (budget.used >= NEW_ROWS_PER_HOUR) {
-    if (!budget.warned) {
-      console.warn(`[sync] ${member} named more new addresses than an hour allows; the rest wait`);
-      budget.warned = true;
-    }
-    return false;
-  }
-  budget.used++;
-  return true;
-}
+const newRows = hourlyBudget(NEW_ROWS_PER_HOUR, 'new addresses');
+const mayAddRow = (member) => newRows.take(member);
 
 /** Tests start each case with a full allowance. */
-export const resetNewRowBudgets = () => budgets.clear();
+export const resetNewRowBudgets = () => newRows.reset();
 
 function applySeen(db, payload, skew = 0, member = '') {
   const list = Array.isArray(payload?.seen) ? payload.seen.slice(0, SEEN_PER_ROW) : [];

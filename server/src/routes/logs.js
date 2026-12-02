@@ -3,7 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import { requirePerm } from '../auth/require-perm.js';
-import { requireRole } from '../auth/roles.js';
+import { hasPermission, requireRole } from '../auth/roles.js';
 import { recordAudit } from '../services/audit.js';
 import { getDb } from '../db/init.js';
 import { ownInstanceName, reachableMembers } from '../models/sync-instance.js';
@@ -31,14 +31,15 @@ const MEMBER_CALL_MS = 10_000;
 // One answer from a member: 256 KB of lines (routes/sync.js) and JSON around them.
 const MEMBER_MAX_BYTES = 2 * 1024 * 1024;
 
-// Short-lived SSE stream tickets, key: token string, value: expiry timestamp
+// Short-lived SSE stream tickets: token -> { userId, expiry }. A ticket is
+// the user it was issued to, whose permission the stream checks again.
 const streamTickets = new Map();
 const TICKET_TTL_MS = 30_000; // 30 seconds
 
 // Periodically purge expired tickets
 setInterval(() => {
   const now = Date.now();
-  for (const [token, expiry] of streamTickets) {
+  for (const [token, { expiry }] of streamTickets) {
     if (now > expiry) streamTickets.delete(token);
   }
 }, 60_000);
@@ -75,9 +76,10 @@ function requestedMember(db, req) {
 const unknownInstance = (res) =>
   res.status(404).json({ error: 'No instance by that id has a log to show here' });
 
-// One log line as an SSE message. A line holds no newline; a carriage return
-// would end the field early, so it goes too.
-const sseLine = (line) => `data: ${line.replace(/\r/g, '')}\n\n`;
+// One log line as an SSE message. Any line break would end the field early
+// and let what follows read as a field of its own (a member sends lines too,
+// SEC-070-08), so none is kept.
+const sseLine = (line) => `data: ${line.replace(/[\r\n]/g, '')}\n\n`;
 
 function sseHeaders(res) {
   res.writeHead(200, {
@@ -108,7 +110,7 @@ function keepAlive(req, res, stop) {
  */
 router.post('/stream-token', requirePerm('dns:read'), (req, res) => {
   const token = crypto.randomBytes(32).toString('hex');
-  streamTickets.set(token, Date.now() + TICKET_TTL_MS);
+  streamTickets.set(token, { userId: req.user.id, expiry: Date.now() + TICKET_TTL_MS });
   res.json({ ticket: token, ttl: TICKET_TTL_MS });
 });
 
@@ -235,15 +237,24 @@ function streamMember(req, res, db, member, role) {
 router.get('/stream', (req, res) => {
   // Accept a short-lived ticket as an alternative to the JWT (EventSource can't set headers)
   const ticket = req.query.ticket;
-  if (ticket) {
-    const expiry = streamTickets.get(ticket);
-    if (!expiry || Date.now() > expiry) {
+  let userRole;
+  if (typeof ticket === 'string' && ticket) {
+    const issued = streamTickets.get(ticket);
+    if (!issued || Date.now() > issued.expiry) {
       return res.status(401).json({ error: 'Invalid or expired stream ticket' });
     }
     // Consume the ticket, single use
     streamTickets.delete(ticket);
+    // The user as they stand now: removed, or no longer allowed, since.
+    userRole = getDb().prepare('SELECT role FROM users WHERE id = ?').get(issued.userId)?.role;
+    if (!userRole) return res.status(401).json({ error: 'Invalid or expired stream ticket' });
   } else if (!req.user || !req.user.role) {
     return res.status(401).json({ error: 'Authentication required' });
+  } else {
+    userRole = req.user.role;
+  }
+  if (!hasPermission(userRole, 'dns:read')) {
+    return res.status(403).json({ error: 'Insufficient permissions' });
   }
 
   const role = req.query.role || 'dns';

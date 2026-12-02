@@ -108,6 +108,22 @@ members that keep serving DNS and DHCP from a synced copy.
   planted in `/var/lib/cidrella` could not be used to write or expose a system file. The
   update into 0.7.0 still starts under the old updater; the protection holds from the next
   update on.
+- **DHCP clients are given only a member's own DNS address.** A member reports the addresses
+  it answers DNS on, and DHCP clients are given them. Now the controller keeps one only when it
+  is in a network CIDRella manages or is the member's own address, and a member can change its
+  list once a minute at most.
+- **A member's audit rows say only what the controller can check.** A user's name is kept only
+  for the user the row names, a backdated row is dated no earlier than the member's joining,
+  and a member can add a limited number of rows an hour. The audit log names the member beside
+  every row it sent.
+- **A password change ends the user's sessions on every instance.** Before, it ended them on
+  the controller only. And a two-factor code used on one instance is refused on the others
+  while the controller can be reached.
+- Lower-severity fixes: requests between instances are rate limited, and a member asking for
+  a full copy of the data over and over is refused; a failed join says the same thing however
+  it failed; a log stream ticket is the user it was issued to and their permission is checked
+  again; a line a member sends cannot add fields to the controller's log stream; the dnsmasq
+  log permission fix no longer follows a link in place of its directory.
 
 ### Changed
 

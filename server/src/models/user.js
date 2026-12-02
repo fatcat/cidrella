@@ -80,6 +80,28 @@ export function recordTotpStep(db, userId, step) {
   return db.prepare('UPDATE users SET totp_last_step = ? WHERE id = ?').run(step, userId);
 }
 
+/** When and why the user's sessions were ended everywhere (models/session.js endedForUser). */
+export function markSessionsEnded(db, userId, at, reason) {
+  return db
+    .prepare('UPDATE users SET sessions_ended_at = ?, sessions_end_reason = ? WHERE id = ?')
+    .run(at, reason, userId);
+}
+
+/**
+ * Record `step` as the user's last two-factor step if it is later than the
+ * one stored. False when a sign-in somewhere already used it or a later one.
+ */
+export function claimTotpStep(db, userId, step) {
+  return (
+    db
+      .prepare(
+        `UPDATE users SET totp_last_step = ?
+         WHERE id = ? AND (totp_last_step IS NULL OR totp_last_step < ?)`,
+      )
+      .run(step, userId, step).changes === 1
+  );
+}
+
 /** Put a saved enrolment back on an account that has none (restore carry-over). */
 export function restoreTotp(db, userId, { secret, lastStep = null }) {
   return db

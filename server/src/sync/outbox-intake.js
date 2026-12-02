@@ -8,10 +8,25 @@
  * nobody will ask for: it takes those rows in here itself.
  */
 import { AUDIT_OUTBOX_KIND, insertAuditRow } from '../models/audit-log.js';
-import { sqlTime } from '../utils/sql-time.js';
+import { canonicalizeIp } from '../utils/address.js';
+import { sqlTime, sqlTimeMs } from '../utils/sql-time.js';
+import { hourlyBudget } from './hourly-budget.js';
 import { applyMemberFact, isMemberFact } from './member-facts.js';
 
 const text = (value, max) => (typeof value === 'string' ? value.slice(0, max) : null);
+
+// A member's audit rows are its word (SEC-070-05). What it says is kept only
+// as far as this box can tell it is true, and how many it may add in an hour
+// is rationed: the rest wait in its outbox for the next hour.
+export const AUDIT_ROWS_PER_HOUR = 1000;
+const auditRows = hourlyBudget(AUDIT_ROWS_PER_HOUR, 'audit rows');
+/** Tests start each case with a full allowance. */
+export const resetAuditRowBudgets = () => auditRows.reset();
+// How far back a member's row may be dated: no earlier than its joining, nor
+// than this.
+const OLDEST_MS = 30 * 86_400_000;
+// A source is a short name for what acted, as CIDRella's own rows use.
+const SOURCE_RE = /^[\w.:-]{1,100}$/;
 
 /**
  * Take `rows` ([{ id, kind, payload }]) from the instance named `name`,
@@ -21,17 +36,28 @@ const text = (value, max) => (typeof value === 'string' ? value.slice(0, max) : 
  * cannot write is dropped with a line in the log, so it never holds up the
  * rest.
  */
-export function takeOutboxRows(db, rows, { name, instanceId, skew = 0 }) {
+export function takeOutboxRows(db, rows, { name, instanceId, skew = 0, own = false }) {
+  const joined = sqlTimeMs(
+    db.prepare('SELECT created_at FROM sync_instances WHERE instance_id = ?').get(instanceId)
+      ?.created_at,
+  );
   const memberTime = (iso) => {
     const time = Date.parse(iso);
-    return Number.isNaN(time) ? null : sqlTime(Math.min(time + skew, Date.now()));
+    if (Number.isNaN(time)) return null;
+    const now = Date.now();
+    const oldest = Math.max(now - OLDEST_MS, Number.isNaN(joined) ? 0 : joined);
+    return sqlTime(Math.min(Math.max(time + skew, oldest), now));
   };
   const taken = [];
-  const userExists = db.prepare('SELECT 1 FROM users WHERE id = ?');
+  const userName = db.prepare('SELECT username FROM users WHERE id = ?');
   for (const row of rows) {
     if (!Number.isInteger(row?.id)) continue;
-    taken.push(row.id);
     const payload = row.payload;
+    const audit = row.kind === AUDIT_OUTBOX_KIND;
+    // Past the hour's allowance an audit row stays in the member's outbox.
+    // A box taking in its own outbox has none.
+    if (audit && !own && !auditRows.take(name)) continue;
+    taken.push(row.id);
     if (isMemberFact(row.kind)) {
       try {
         applyMemberFact(db, row.kind, payload, skew, instanceId);
@@ -40,21 +66,27 @@ export function takeOutboxRows(db, rows, { name, instanceId, skew = 0 }) {
       }
       continue;
     }
-    if (row.kind !== AUDIT_OUTBOX_KIND || !payload || typeof payload.action !== 'string') continue;
+    if (!audit || !payload || typeof payload.action !== 'string') continue;
     try {
-      const userId = Number.isInteger(payload.userId) ? payload.userId : null;
+      // The user may have been removed since.
+      const user = Number.isInteger(payload.userId) ? userName.get(payload.userId) : null;
+      const sourceIp = typeof payload.sourceIp === 'string' && canonicalizeIp(payload.sourceIp);
       insertAuditRow(db, {
-        // The user may have been removed since.
-        userId: userId !== null && userExists.get(userId) ? userId : null,
+        userId: user ? payload.userId : null,
         action: payload.action.slice(0, 100),
         entityType: text(payload.entityType, 100),
         entityId: ['string', 'number'].includes(typeof payload.entityId) ? payload.entityId : null,
         details: payload.details ?? null,
-        actor: text(payload.actor, 255),
+        // Only the name of the user the row names: a member cannot make a
+        // row read as someone it does not say acted.
+        actor: user && payload.actor === user.username ? user.username : null,
         // A member's word, so written as that member's: the origin names it.
         origin: `member:${name}`.slice(0, 255),
-        source: text(payload.source, 100),
-        sourceIp: text(payload.sourceIp, 64),
+        source:
+          typeof payload.source === 'string' && SOURCE_RE.test(payload.source)
+            ? payload.source
+            : null,
+        sourceIp: sourceIp || null,
         at: memberTime(payload.at),
       });
     } catch (err) {
@@ -86,7 +118,7 @@ export function takeOwnOutbox(db, { name, instanceId }) {
       }
       return { id: row.id, kind: row.kind, payload };
     });
-    takeOutboxRows(db, rows, { name, instanceId });
+    takeOutboxRows(db, rows, { name, instanceId, own: true });
     const forget = db.prepare('DELETE FROM sync_outbox WHERE id = ?');
     db.transaction(() => waiting.forEach((row) => forget.run(row.id)))();
     count += waiting.length;

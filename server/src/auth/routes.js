@@ -18,7 +18,7 @@ import {
   hashBackupCode,
   looksLikeBackupCode,
 } from './totp.js';
-import { lastTotpStep, rememberTotpStep } from './totp-step.js';
+import { claimTotpStep, lastTotpStep } from './totp-step.js';
 import { controllerOf, isMember } from '../sync/mode.js';
 
 const router = Router();
@@ -238,7 +238,7 @@ router.post('/login', loginLimiter, async (req, res) => {
 // POST /api/auth/login/totp: second stage of a two-factor sign-in. Takes the
 // challenge from /login and a six-digit code, or a backup code, which is
 // spent on use. Same limiter as /login: a challenge is a foothold, not a pass.
-router.post('/login/totp', loginLimiter, (req, res) => {
+router.post('/login/totp', loginLimiter, async (req, res) => {
   try {
     const body = req.body || {};
     const { challenge, code } = body;
@@ -284,8 +284,9 @@ router.post('/login/totp', loginLimiter, (req, res) => {
       }
     } else {
       const step = verifyTotp(user.totp_secret, code, { afterStep: lastTotpStep(db, user) });
-      if (step != null) {
-        rememberTotpStep(db, user.id, step);
+      // Claimed, not just remembered: another sign-in, here or on another
+      // instance, may have used it a moment ago (SEC-070-07).
+      if (step != null && (await claimTotpStep(db, user.id, step))) {
         return res.json(sessionPayload(db, user, req));
       }
     }

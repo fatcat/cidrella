@@ -6,7 +6,7 @@ import { requireRole } from '../auth/roles.js';
 import { isValidAddress } from '../utils/ip.js';
 import { canonicalizeIp } from '../utils/address.js';
 import { MAC_RE } from '../utils/mac.js';
-import { sqlTime } from '../utils/sql-time.js';
+import { sqlTime, sqlTimeMs } from '../utils/sql-time.js';
 import { enrichWithHostnames } from '../utils/hostnames.js';
 import {
   queryClientWindowEvidence,
@@ -225,7 +225,7 @@ router.get('/events', requirePerm('analytics:read'), (req, res) => {
 // gets a dot, flagged or not, so "within baseline" is visible as a cloud rather
 // than an absence. threat_score is NULL for windows scored before the column
 // existed; the sidecar fills it on its next cycle.
-// window_start comes in two shapes (see windowToUtcMs below), and as text
+// window_start comes in two shapes (see windowToDuckTimestamp below), and as text
 // '2026-10-13T01:00:00+00:00' sorts after '2026-10-13 10:50:00', so a time
 // window compares datetime(window_start), which reads either shape.
 router.get('/map', requirePerm('analytics:read'), (req, res) => {
@@ -255,21 +255,10 @@ const FULL_MAC_RE = new RegExp(`^${MAC_RE.source}$`, 'i');
 // anomaly_scores.window_start is whatever wrote the row. The scoring sidecar
 // writes Python's datetime.isoformat(), so '2026-09-07T02:00:00+00:00', while
 // anything written through SQLite's own datetime() is '2026-09-07 02:00:00'.
-// Both mean UTC. DuckDB's TIMESTAMP cast will not accept the offset suffix, so
-// window bounds are canonicalized before they reach a query.
-function windowToUtcMs(value) {
-  const raw = String(value || '').trim();
-  if (!raw) return NaN;
-  const withT = raw.replace(' ', 'T');
-  // A space-separated SQLite timestamp carries no zone and is UTC by
-  // convention, so say so explicitly rather than letting Date.parse read it
-  // as local time.
-  const zoned = /([zZ]|[+-]\d{2}:?\d{2})$/.test(withT) ? withT : `${withT}Z`;
-  return Date.parse(zoned);
-}
-
+// Both mean UTC (sqlTimeMs). DuckDB's TIMESTAMP cast will not accept the
+// offset suffix, so window bounds are canonicalized before they reach a query.
 function windowToDuckTimestamp(value) {
-  return sqlTime(windowToUtcMs(value)) ?? String(value);
+  return sqlTime(sqlTimeMs(value)) ?? String(value);
 }
 
 // An anomaly identity is either a MAC (survives an IP renewal) or, when
@@ -372,7 +361,7 @@ router.get('/client/:identity/evidence', requirePerm('analytics:read'), async (r
     1,
     Math.min(365, parseInt(getSetting('analytics_retention_days'), 10) || 7),
   );
-  const windowEndMs = windowToUtcMs(scored.window_end);
+  const windowEndMs = sqlTimeMs(scored.window_end);
   const withinRetention = Number.isFinite(windowEndMs)
     ? Date.now() - windowEndMs < retentionDays * 86400000
     : true;

@@ -604,10 +604,10 @@ async function main() {
   // What instances say to each other, by a member's credential or a join
   // token rather than a user's session. Refused whole on a boot whose restore
   // carry-over failed.
-  app.use('/api/sync', refuseAfterFailedCarryover);
+  const { default: syncRoutes, syncAddressLimiter } = await import('./routes/sync.js');
+  app.use('/api/sync', syncAddressLimiter, refuseAfterFailedCarryover);
   const { default: collectedRoutes } = await import('./routes/sync-collected.js');
   app.use('/api/sync/collected', collectedRoutes);
-  const { default: syncRoutes } = await import('./routes/sync.js');
   app.use('/api/sync', syncRoutes);
 
   // Auth middleware for API routes

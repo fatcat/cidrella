@@ -274,6 +274,8 @@ function actorLabel(row) {
 function originNote(row) {
   if (row.origin === 'api-token') return 'API token';
   if (row.origin === 'cli') return 'shell';
+  // A member's rows are its word: say which member, beside whoever it names.
+  if (row.origin?.startsWith('member:')) return `on ${row.origin.slice('member:'.length)}`;
   return '';
 }
 

@@ -3,6 +3,7 @@ import { getDb } from '../db/init.js';
 import { looksLikeApiToken, resolveApiToken } from './tokens.js';
 import * as Session from '../models/session.js';
 import { trimTrailingSlashes } from '../utils/validation.js';
+import { isMember } from '../sync/mode.js';
 
 // Paths that don't require authentication.
 //
@@ -121,10 +122,25 @@ export function authMiddleware(req, res, next) {
     }
 
     const user = db
-      .prepare('SELECT id, role, must_change_password FROM users WHERE id = ?')
+      .prepare(
+        `SELECT id, role, must_change_password, sessions_ended_at, sessions_end_reason
+         FROM users WHERE id = ?`,
+      )
       .get(decoded.id);
     if (!user || session.user_id !== user.id) {
       return res.status(401).json({ error: 'User no longer exists' });
+    }
+    // On a member: the controller ended this user's sessions (a password
+    // change, say) after this one began (SEC-070-07). The controller ends its
+    // own directly, and keeps the one that asked.
+    const endedThere = isMember() ? Session.endedForUser(session, user) : null;
+    if (endedThere) {
+      Session.endSession(db, session.id, endedThere);
+      return res.status(401).json({
+        error: 'Your session has ended. Please sign in again.',
+        code: 'SESSION_ENDED',
+        reason: endedThere,
+      });
     }
 
     req.user = {

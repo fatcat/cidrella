@@ -32,33 +32,6 @@ again unless the maintainer reopens one.
   do not copy the old file's `primary_pubkey` blindly: derive it again from the shipped key and
   the verified rotation announcements.
 
-#### SEC-070-04: A member's reported DNS address is served to DHCP clients unchecked
-
-**medium**, confirmed live (stored), DHCP impact confirmed in code. `server/src/routes/sync.js:346-360`, `server/src/models/sync-instance.js:45-62`, `server/src/utils/instance-dns.js:46-69`
-
-- **What happens:** `GET /api/sync/changes?addr=203.0.113.47` with a member credential stored that
-  public address as the member's DNS address, and `instanceDnsServers` would serve it on every
-  scope whose DNS option names CIDRella. The write happens before the schema check, so a request
-  answered 409 `schema_mismatch` still changed it. Each change also regenerates DHCP and writes
-  an audit row, with no rate limit.
-- **Fix:** Store the reported addresses only after the request passes every check, and accept
-  only addresses inside a managed network or equal to the address the controller reaches the
-  member at.
-
-#### SEC-070-05: A member can forge audit rows in the controller's log
-
-**medium**, confirmed live. `server/src/sync/outbox-intake.js:25-62`, `server/src/routes/audit.js:94`
-
-- **What happens:** `POST /api/sync/outbox` audit rows keep the member's `action`, `actor`,
-  `source`, `sourceIp`, `details` and `at`. A row with `actor: "admin"` shows as username
-  `admin`; `at` may be backdated without limit (only the upper bound is clamped). 500 rows per
-  request, no rate limit and no budget, so a member can also flood the table. Only `origin`
-  (`member:<name>`) stays honest.
-- **Fix:** Keep `actor` only when it names a user on the estate and the row came from that
-  member's own session; drop `source`/`sourceIp` or prefix them; clamp `at` to a window around
-  the member's `now`; give audit rows an hourly budget like facts (`NEW_ROWS_PER_HOUR`). Show
-  `origin` beside the user on the audit page.
-
 #### SEC-070-06: The DNS proxy runs as the web app's user, with the helper socket in reach
 
 **medium**, confirmed in code. `scripts/systemd/cidrella-dns-proxy.service`, `server/src/ipc/server.js`, `server/src/helper/main.js:106`
@@ -71,34 +44,10 @@ again unless the maintainer reopens one.
 - **Fix:** Run the proxy as its own user outside group `cidrella`, the database read-only, `sync/`
   inaccessible. Have the helper check the peer uid (`SO_PEERCRED`).
 
-#### SEC-070-07: A password change on the controller leaves members' sessions open; TOTP codes replay across instances
-
-**medium**, sessions confirmed live, TOTP confirmed in code. `server/src/sync/registry.js:83`, `server/src/models/session.js:118`, `server/src/auth/totp-step.js:24-27`
-
-- **What happens:** `sessions` is host data and `endUserSessions` runs only on the box that made
-  the change. After a password change or reset on the controller, a session on a member stayed
-  signed in (up to the 24 h limit). Deleting a user or changing a role does reach members. Each
-  box keeps its own last-used TOTP step, so one code works on the controller and a member within
-  its window.
-- **Fix:** An estate `users.sessions_valid_after` the middleware compares with the session's
-  creation time, set by every "end sessions". Have the controller hold the TOTP step and a member
-  check it against the synced value plus its own.
-
-#### SEC-070-08: Lower-severity items from the 0.7.0 security review
+#### SEC-070-08: Lower-severity design items from the 0.7.0 security review
 
 **low**, confirmed.
 
-- `server/src/routes/logs.js:80`: `sseLine` strips `\r` only, so a member returning lines with
-  `\n` can forge SSE events in the controller's log stream (rendered escaped, not XSS). Strip
-  `\n` too.
-- `server/src/routes/sync.js`: no rate limit on `/api/sync/*` but join; every bogus `dataset`
-  costs a full snapshot; `x-cidrella-identity` (8 KB) is parsed and verified before any
-  credential check. Add a per-credential limiter and one ahead of the identity parse.
-- `server/src/routes/instances.js:260-312`: `POST /api/instances/rejoin` (admin, member only)
-  reports `ECONNREFUSED` versus a TLS pin failure for any host and port: a connection oracle.
-  Return one error for every failure to reach a controller.
-- `server/src/routes/logs.js:34-35,235-244`: SSE stream tickets are not bound to a user and the
-  stream checks no permission. Bind the ticket to the user and recheck `dns:read`.
 - `server/src/routes/sync.js:98-103`: unauthenticated `/api/sync/hello` returns the mode and
   epoch headers (by design for discovery; noted).
 - Both boxes send `Strict-Transport-Security: max-age=0`, which turns HSTS off.
@@ -107,22 +56,6 @@ again unless the maintainer reopens one.
   attacker's hands (it needs an admin's join token) can still answer as controller at a higher
   epoch and fence the controller. Nothing checks the claimed epoch against the change log's
   lineage. Raised by the SEC-070-01 re-verification; a redundancy design question more than a bug.
-- `scripts/lib/dnsmasq-perms.sh`: O_NOFOLLOW covers only the file name. With `dnsmasq/` itself
-  replaced by a link, a file named `dnsmasq.log` in another directory gets group `cidrella` and
-  mode 0640. Open the directory with O_NOFOLLOW and the file relative to it.
-
-#### TEST-FLAKE-PROXY-BIND-01: The no-EDNS proxy test sometimes binds one socket of two
-
-**low**, test only, seen once 2026-12-02 in the full suite. `server/tests/integration/dns-proxy-no-edns.test.js:104`
-
-- **What happens:** `beforeAll` waits for `freshProxyStatus().server.bound` to reach 2 (it
-  listens on `127.0.0.1` and `::1`) and timed out at 1. The file passed five runs in a row on
-  its own. Which bind failed was not kept.
-- **Why (unconfirmed):** the race fixed for the web server tests with `onFreePort`. `freePort({ both: true })`
-  finds a port free on both protocols and releases it, and a file running beside it can take one
-  of them before the proxy binds.
-- **Fix:** Let the proxy bind port 0 in tests and report the port it got, or retry the setup on
-  another port when a bind is refused.
 
 ---
 

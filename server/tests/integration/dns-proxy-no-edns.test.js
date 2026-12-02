@@ -80,7 +80,6 @@ const rows = [];
 beforeAll(async () => {
   ({ tmpDir } = await setupTestDb());
   // The proxy and the backend each listen on UDP and TCP.
-  listenPort = await freePort({ both: true });
   const internalPort = await freePort({ both: true });
   for (const tcp of [false, true]) {
     backends.push(
@@ -88,20 +87,34 @@ beforeAll(async () => {
     );
   }
   await Client.startProxyClient({ handlers: { queryRow: (row) => rows.push(row) } });
-  Client.sendProxyConfig({
-    proxy: {
-      listenAddresses: ['127.0.0.1', '::1'],
-      listenPort,
-      internalPort,
-      forwardsUnknownItself: true,
-      queryLogPath: null,
-      dnsOff: false,
-      geoipDbPath: path.join(tmpDir, 'none.mmdb'),
-    },
-    defaults: {},
-    serve: true,
-  });
-  await vi.waitFor(() => expect(Client.freshProxyStatus().server.bound).toBeGreaterThanOrEqual(2));
+  // A port free on 127.0.0.1 a moment ago may be taken on ::1, or by then
+  // (TEST-FLAKE-PROXY-BIND-01): a port the proxy cannot bind on both
+  // addresses is given up for another, which the proxy rebinds to.
+  for (let tries = 0; ; tries++) {
+    listenPort = await freePort({ both: true });
+    Client.sendProxyConfig({
+      proxy: {
+        listenAddresses: ['127.0.0.1', '::1'],
+        listenPort,
+        internalPort,
+        forwardsUnknownItself: true,
+        queryLogPath: null,
+        dnsOff: false,
+        geoipDbPath: path.join(tmpDir, 'none.mmdb'),
+      },
+      defaults: {},
+      serve: true,
+    });
+    try {
+      await vi.waitFor(
+        () => expect(Client.freshProxyStatus().server.bound).toBeGreaterThanOrEqual(2),
+        { timeout: 3000 },
+      );
+      break;
+    } catch (err) {
+      if (tries >= 4) throw err;
+    }
+  }
 });
 
 afterAll(() => {

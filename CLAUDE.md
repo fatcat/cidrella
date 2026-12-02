@@ -281,8 +281,13 @@ Iterate locally; the test LXC is for release-upgrade validation, not day-to-day 
   `controllerOnly` and `requireMember` in `sync/require-member.js` (every route a member calls),
   `sync/collected-streams.js` (the metrics and query rows a member uploads: a new collected table
   gets a stream there), `readInstanceFilter` in `sync/instance-filter.js` (every analytics read's
-  `?instance=`; own rows are `instance_id IS NULL`), client `useInstanceFilter`, `sqlTime` in
-  `utils/sql-time.js`, tests' `makeMember` in `tests/helpers/member-mode.js` (a member's guards
+  `?instance=`; own rows are `instance_id IS NULL`), client `useInstanceFilter`, `sqlTime` and
+  `sqlTimeMs` (back to milliseconds; a time without a zone is UTC) in `utils/sql-time.js`,
+  `hourlyBudget` in `sync/hourly-budget.js` (an allowance per member per hour for what it sends
+  that becomes rows: new addresses, audit rows, full copies), `claimTotpStep` in
+  `auth/totp-step.js` (every two-factor sign-in takes its step through it; on a member the
+  controller claims it), `endedForUser` in `models/session.js` (a member ends a session the
+  controller ended for its user), tests' `makeMember` in `tests/helpers/member-mode.js` (a member's guards
   refuse `INSERT OR IGNORE` and upserts on the data of record too, whatever the values:
   `tests/integration/member-tripwire.test.js` runs a member's own work against them, and work
   a member starts by itself gets a line there), `servesDhcpHere`, `holdsDhcp` and `dhcpState` in `sync/dhcp-active.js` (which instance serves

@@ -30,7 +30,7 @@ beforeAll(async () => {
   const { default: router } = await import('../../../src/routes/logs.js');
   app = express();
   app.use((req, res, next) => {
-    req.user = { id: 1, role, username: 'tester' };
+    req.user = { id: app.locals.userId ?? 1, role, username: 'tester' };
     next();
   });
   app.use(actorMiddleware);
@@ -95,6 +95,34 @@ describe('GET /api/logs/stream', () => {
       body: { error: 'fake keeps no DHCP log to show' },
     });
     expect((await backlog('role=ra')).status).toBe(400);
+  });
+});
+
+describe('stream tickets (SEC-070-08)', () => {
+  const ticket = async () =>
+    (await request(app).post('/api/logs/stream-token').send({})).body.ticket;
+  const userId = () =>
+    db
+      .prepare(
+        "INSERT INTO users (username, password_hash, role) VALUES ('ticket-user', 'x', 'readonly_dns')",
+      )
+      .run().lastInsertRowid;
+
+  it('lets the user it was issued to stream once, as their role stands now', async () => {
+    const id = userId();
+    app.locals.userId = id;
+    const first = await ticket();
+    expect((await backlog(`role=dns&ticket=${first}`)).status).toBe(200);
+    expect((await backlog(`role=dns&ticket=${first}`)).status).toBe(401);
+
+    const second = await ticket();
+    db.prepare("UPDATE users SET role = 'readonly_dhcp' WHERE id = ?").run(id);
+    expect((await backlog(`role=dns&ticket=${second}`)).status).toBe(403);
+
+    const third = await ticket();
+    db.prepare('DELETE FROM users WHERE id = ?').run(id);
+    expect((await backlog(`role=dns&ticket=${third}`)).status).toBe(401);
+    delete app.locals.userId;
   });
 });
 

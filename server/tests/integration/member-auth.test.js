@@ -20,6 +20,7 @@ const { generateTotpSecret, totpCode, totpStep, generateBackupCodes, hashBackupC
   await import('../../src/auth/totp.js');
 const { lastTotpStep } = await import('../../src/auth/totp-step.js');
 const { replaceBackupCodes } = await import('../../src/models/backup-code.js');
+const Session = await import('../../src/models/session.js');
 
 let tmpDir;
 let db;
@@ -289,6 +290,42 @@ describe('on a member', () => {
       });
     }
     expect(estate()).toBe(before);
+  });
+});
+
+describe('sessions the controller ended (SEC-070-07)', () => {
+  it('ends a member session that began before, and keeps one begun after', async () => {
+    const id = addUser('m-ended');
+    makeMember(db);
+    const { token } = (await login('m-ended')).body;
+    expect((await as(token, request(app).get('/api/poll'))).status).toBe(200);
+    // The user row as the controller sends it after a password change there.
+    db.prepare(
+      "UPDATE users SET sessions_ended_at = datetime('now', '+1 second'), sessions_end_reason = 'password_changed' WHERE id = ?",
+    ).run(id);
+    const ended = await as(token, request(app).get('/api/poll'));
+    expect(ended.status).toBe(401);
+    expect(ended.body).toMatchObject({ code: 'SESSION_ENDED', reason: 'password_changed' });
+    // A sign-in after it is a new session.
+    db.prepare(
+      "UPDATE users SET sessions_ended_at = datetime('now', '-5 seconds') WHERE id = ?",
+    ).run(id);
+    const { token: fresh } = (await login('m-ended')).body;
+    expect((await as(fresh, request(app).get('/api/poll'))).status).toBe(200);
+  });
+
+  it('marks the user row on the controller, and only there', () => {
+    const id = addUser('c-ended');
+    Session.endUserSessions(db, id, 'password_reset');
+    expect(db.prepare('SELECT sessions_end_reason FROM users WHERE id = ?').get(id)).toEqual({
+      sessions_end_reason: 'password_reset',
+    });
+    const other = addUser('m-not-marked');
+    makeMember(db);
+    Session.endUserSessions(db, other, 'password_reset');
+    expect(
+      db.prepare('SELECT sessions_ended_at FROM users WHERE id = ?').get(other).sessions_ended_at,
+    ).toBeNull();
   });
 });
 

@@ -43,6 +43,8 @@ const ALLOWED = new Map(
     "sync.js POST '/fence'": 'records through receiveFence, when it fences this box',
     "sync.js POST '/handover-done'": 'records through receiveHandoverDone',
     "sync.js POST '/outbox'": 'writes the audit rows a member sends',
+    "sync.js POST '/totp-step'":
+      'records the two-factor step a sign-in on a member used, which the sign-in audits there',
     "sync-collected.js POST '/:stream'": 'stores the measurements a member sends, once a minute',
     "routes.js PUT '/preferences'": 'one user’s display preferences',
   }),

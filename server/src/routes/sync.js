@@ -6,6 +6,7 @@
  * instance answers so a member can find the controller, and the two notices
  * a controller that was replaced is sent.
  */
+import { hourlyBudget } from '../sync/hourly-budget.js';
 import express, { Router } from 'express';
 import rateLimit from 'express-rate-limit';
 import fs from 'fs';
@@ -20,6 +21,8 @@ import { recordAudit } from '../services/audit.js';
 import { exportChanges, needsSnapshot, spoolFile } from '../sync/changes.js';
 import { syncDirOf } from '../sync/credential.js';
 import { syncFingerprint } from '../sync/identity.js';
+import { claimTotpStep as claimUserTotpStep } from '../models/user.js';
+import { TOTP_STEP_USED } from '../auth/totp-step.js';
 import { JOIN_PURPOSE, provenCall } from '../sync/identity-proof.js';
 import { syncHead, syncStatus } from '../sync/log.js';
 import { instanceMode, isFenced, isMember } from '../sync/mode.js';
@@ -68,6 +71,7 @@ import {
   ownInstanceName,
   redeemJoinToken,
   removeMember,
+  plausibleDnsAddresses,
   setDnsAddresses,
 } from '../models/sync-instance.js';
 
@@ -84,6 +88,36 @@ const joinLimiter = rateLimit({
   legacyHeaders: false,
   message: { error: 'Too many join attempts. Wait a few minutes.', code: 'rate_limited' },
 });
+
+// Every request between instances, by the address it comes from, before
+// anything in it is read: an identity proof is checked before any credential
+// (SEC-070-08). Far above what a member asks in its sync, its uploads and a
+// controller reading its log. index.js puts it ahead of all of /api/sync.
+export const syncAddressLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 600,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many requests from this address.', code: 'rate_limited' },
+});
+
+// Then by credential: one member, from whatever address.
+const memberLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 300,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => `member:${req.member.id}`,
+  message: { error: 'Too many requests from this instance.', code: 'rate_limited' },
+});
+
+// A full copy of the estate reads every row. A member needs one when it
+// joins or falls behind the log, a few times an hour at most; a credential
+// asking for one over and over is refused (SEC-070-08).
+export const SNAPSHOTS_PER_HOUR = 30;
+const snapshots = hourlyBudget(SNAPSHOTS_PER_HOUR, 'full copies');
+/** Tests start each case with a full allowance. */
+export const resetSnapshotBudgets = () => snapshots.reset();
 
 // The fencing rule (sync/require-member.js) is a controller's: a member that
 // hears a higher epoch has nothing to give up.
@@ -319,6 +353,42 @@ function joinCollides(db, instanceId, fingerprint) {
   );
 }
 
+// A member's DNS addresses change at most this often: each change rewrites
+// the DHCP config and the audit log. A member sends them on every request,
+// so a change held back here lands on the first one after.
+const DNS_ADDRESS_CHANGE_MS = 60_000;
+const dnsAddressChanged = new Map();
+
+/**
+ * The addresses a member answers DNS on (`?addr=`), recorded once the
+ * request passed every check, and only the plausible ones
+ * (plausibleDnsAddresses, SEC-070-04).
+ */
+function noteDnsAddresses(db, req) {
+  if (typeof req.query.addr !== 'string') return;
+  const last = dnsAddressChanged.get(req.member.id);
+  if (last && Date.now() - last < DNS_ADDRESS_CHANGE_MS) return;
+  const reported = req.query.addr.slice(0, 2048).split(',').filter(Boolean);
+  const addresses = plausibleDnsAddresses(db, req.member.id, reported, req.ip);
+  if (!setDnsAddresses(db, req.member.id, addresses)) return;
+  dnsAddressChanged.set(req.member.id, Date.now());
+  queueRegen('regenerate_dhcp');
+  // DHCP clients are sent to these: worth a line in the audit log.
+  recordAudit({
+    action: 'instance_dns_addresses_changed',
+    entityType: 'instance',
+    entityId: req.member.id,
+    source: 'sync',
+    details: {
+      name: req.member.name,
+      addresses,
+      ...(addresses.length < reported.length
+        ? { refused: reported.length - addresses.length }
+        : {}),
+    },
+  });
+}
+
 // The join screen shows the error as is (sync/member.js joinController).
 function refuseWhileRestoring(res) {
   return res.status(503).json({
@@ -330,7 +400,7 @@ function refuseWhileRestoring(res) {
 
 // Everything below is a member's, by its credential, and subject to the
 // fencing rule.
-router.use(requireMember, fencing);
+router.use(requireMember, memberLimiter, fencing);
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -387,20 +457,6 @@ router.get('/changes', async (req, res) => {
   });
   // Out of contact a while ago: DHCP clients are given it again.
   memberHeardFrom(db, req.member);
-  if (typeof req.query.addr === 'string') {
-    const addresses = req.query.addr.slice(0, 2048).split(',').filter(Boolean);
-    if (setDnsAddresses(db, req.member.id, addresses)) {
-      queueRegen('regenerate_dhcp');
-      // DHCP clients are sent to these: worth a line in the audit log.
-      recordAudit({
-        action: 'instance_dns_addresses_changed',
-        entityType: 'instance',
-        entityId: req.member.id,
-        source: 'sync',
-        details: { name: req.member.name, addresses },
-      });
-    }
-  }
   if (schema !== local.schema) {
     return res.status(409).json({
       error:
@@ -412,6 +468,8 @@ router.get('/changes', async (req, res) => {
     });
   }
 
+  noteDnsAddresses(db, req);
+
   let closed = false;
   res.on('close', () => {
     closed = true;
@@ -419,6 +477,12 @@ router.get('/changes', async (req, res) => {
   const waitUntil =
     Date.now() + Math.min(MAX_WAIT_SECONDS, Math.max(0, Number(req.query.wait) || 0)) * 1000;
   const snapshot = !sameLine || needsSnapshot(local, { dataset, since });
+  if (snapshot && !snapshots.take(req.member.instance_id)) {
+    return res.status(429).json({
+      error: 'This instance asked for a full copy too often. It is sent one again within the hour.',
+      code: 'rate_limited',
+    });
+  }
   if (!snapshot) {
     while (syncHead(db) === since && Date.now() < waitUntil && !closed) await wait(WAIT_POLL_MS);
     if (closed) return;
@@ -539,6 +603,24 @@ router.post(
     res.status(outcome.status).json(outcome.body);
   },
 );
+
+// POST /api/sync/totp-step: a member claims the two-factor step a sign-in
+// on it is about to use (auth/totp-step.js). Refused when any instance used
+// it or a later one, so one code signs in once across the estate.
+router.post('/totp-step', (req, res) => {
+  const db = getDb();
+  const userId = Number(req.body?.user_id);
+  const step = Number(req.body?.step);
+  if (!Number.isSafeInteger(userId) || !Number.isSafeInteger(step) || step <= 0) {
+    return res
+      .status(400)
+      .json({ error: 'user_id and step must be whole numbers.', code: 'bad_request' });
+  }
+  if (!claimUserTotpStep(db, userId, step)) {
+    return res.status(409).json({ error: 'That code was used already.', code: TOTP_STEP_USED });
+  }
+  res.status(204).end();
+});
 
 // POST /api/sync/leave: a member that could not finish joining takes itself
 // off the list, so its row does not hold the change log's deletes back.

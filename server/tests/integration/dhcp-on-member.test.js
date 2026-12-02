@@ -17,6 +17,13 @@ import request from 'supertest';
 vi.mock('../../src/backends/index.js', async () =>
   (await import('../helpers/fake-backends.js')).fakeBackendsModule(),
 );
+// The addresses a member says it answers DNS on: the controller keeps only
+// those inside a network it manages (plausibleDnsAddresses), so not this
+// host's own interfaces.
+vi.mock('../../src/utils/dns-proxy.js', async (importOriginal) => ({
+  ...(await importOriginal()),
+  listenAddresses: () => ['10.50.0.2', 'fd00:50::2'],
+}));
 
 const { setupTestDb, cleanupTestDb, enableIpv6 } = await import('../helpers/test-db.js');
 const { databaseThrough, LATEST_MIGRATION } = await import('../helpers/migrations.js');

@@ -95,7 +95,9 @@ describe('joining a controller', () => {
     const other = `cj1_${'ab'.repeat(32)}_${'x'.repeat(43)}`;
     const err = await join(box, other).catch((e) => e);
     expect(err).toBeInstanceOf(JoinError);
-    expect(err.code).toBe('pin_mismatch');
+    // Told the same as no answer at all (SEC-070-08).
+    expect(err.code).toBe('unreachable');
+    expect(err.message).toMatch(/did not answer at/);
     expect(storedMode(box.db)).not.toBe(MEMBER);
   });
 
@@ -336,16 +338,42 @@ describe('a member', () => {
         at: '2026-11-01T10:00:00.000Z',
       }),
     );
+    // A row naming a user of the estate keeps that user's name.
+    const user = controller.prepare('SELECT id, username FROM users ORDER BY id LIMIT 1').get();
+    box.db.prepare('INSERT INTO sync_outbox (kind, payload) VALUES (?, ?)').run(
+      'audit',
+      JSON.stringify({
+        action: 'member_user_did',
+        userId: user.id,
+        actor: user.username,
+        source: 'ui',
+        sourceIp: '10.88.0.7',
+        at: new Date().toISOString(),
+      }),
+    );
     expect(
       controller.prepare("SELECT 1 FROM audit_log WHERE action = 'member_did'").get(),
     ).toBeUndefined();
 
-    expect(await sendOutbox(box.db)).toBe(1);
+    expect(await sendOutbox(box.db)).toBe(2);
 
     expect(box.db.prepare('SELECT count(*) AS n FROM sync_outbox').get().n).toBe(0);
     const row = controller.prepare("SELECT * FROM audit_log WHERE action = 'member_did'").get();
-    expect(row).toMatchObject({ actor: 'pat', created_at: '2026-11-01 10:00:00' });
+    // A name that is no user's is not kept (SEC-070-05), and a time before
+    // the member joined is taken as its joining.
+    const joined = controller
+      .prepare('SELECT created_at FROM sync_instances WHERE instance_id = ?')
+      .get(
+        box.db.prepare("SELECT value FROM sync_state WHERE key = 'instance_id'").get().value,
+      ).created_at;
+    expect(row).toMatchObject({ actor: null, user_id: null });
+    expect(row.created_at >= joined, `${row.created_at} vs ${joined}`).toBe(true);
     expect(row.origin).toMatch(/^member:/);
+    const named = controller
+      .prepare("SELECT * FROM audit_log WHERE action = 'member_user_did'")
+      .get();
+    expect(named).toMatchObject({ user_id: user.id, actor: user.username, source: 'ui' });
+    expect(named.source_ip).toBe('10.88.0.7');
     expect(JSON.parse(row.details)).toEqual({ ip: 'fd00:88::1' });
     // And the row comes back down with the next sync, as data of record.
     await syncOnce(box.db);
@@ -374,6 +402,49 @@ describe('a member', () => {
     expect(
       controller.prepare("SELECT 1 FROM audit_log WHERE action = 'after_the_ghost'").get(),
     ).toBeDefined();
+  });
+
+  it('claims a two-factor step for it once (SEC-070-07)', async () => {
+    const { syncRequest } = await import('../../src/utils/sync-client.js');
+    const user = controller.prepare('SELECT id FROM users ORDER BY id LIMIT 1').get();
+    const claim = (step) =>
+      syncRequest({
+        address: '127.0.0.1',
+        port,
+        fingerprint: identity.fingerprint,
+        method: 'POST',
+        path: '/api/sync/totp-step',
+        credential: fs.readFileSync(path.join(box.dir, 'sync', 'credential'), 'utf8').trim(),
+        body: { user_id: user.id, step },
+      });
+    const step = Math.floor(Date.now() / 30_000);
+    expect((await claim(step)).status).toBe(204);
+    const again = await claim(step);
+    expect(again.status).toBe(409);
+    expect(JSON.parse(again.body.toString('utf8')).code).toBe('totp_step_used');
+    expect((await claim('x')).status).toBe(400);
+  });
+
+  it('refuses a member that asks for a full copy too often (SEC-070-08)', async () => {
+    const { SNAPSHOTS_PER_HOUR, resetSnapshotBudgets } = await import('../../src/routes/sync.js');
+    const { syncRequest } = await import('../../src/utils/sync-client.js');
+    resetSnapshotBudgets();
+    const credential = fs.readFileSync(path.join(box.dir, 'sync', 'credential'), 'utf8').trim();
+    const local = syncStatus(controller);
+    // A dataset that is not this controller's always gets a full copy.
+    const ask = () =>
+      syncRequest({
+        address: '127.0.0.1',
+        port,
+        fingerprint: identity.fingerprint,
+        credential,
+        path: `/api/sync/changes?schema=${local.schema}&dataset=not-this-one&since=0`,
+      });
+    for (let i = 0; i < SNAPSHOTS_PER_HOUR; i++) expect((await ask()).status).toBe(200);
+    const refused = await ask();
+    expect(refused.status).toBe(429);
+    expect(JSON.parse(refused.body.toString('utf8')).code).toBe('rate_limited');
+    resetSnapshotBudgets();
   });
 
   it('does not let a member claim a cursor it cannot hold', async () => {
