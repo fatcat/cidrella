@@ -17,17 +17,10 @@ import { selectInterfaceNames } from '../../utils/interface-config.js';
 import { findExecutable } from '../../utils/executable.js';
 import { declareSupport } from '../features.js';
 import { atomicWrite, createValidatedFiles } from '../shared/validated-files.js';
+import { ensureSharedDir } from '../shared/daemon-dir.js';
 import { createUnitControl } from '../shared/unit-control.js';
 import { loadDhcpScopes } from '../shared/dhcp-scope-model.js';
-import {
-  ENABLE_FILE,
-  RADVD_CONF,
-  RADVD_DIR,
-  RADVD_PID,
-  RESTART_PENDING,
-  UNIT,
-  radvdBinary,
-} from './paths.js';
+import { ENABLE_FILE, RADVD_CONF, RADVD_DIR, RESTART_PENDING, UNIT, radvdBinary } from './paths.js';
 import { renderRadvdConfig } from './render.js';
 
 const ROLES = ['ra'];
@@ -64,7 +57,7 @@ export function createRadvdBackend(deps = {}) {
   const unit = createUnitControl({
     unit: UNIT,
     processName: 'radvd',
-    pidFile: RADVD_PID,
+    s6Service: 'radvd',
     restartPendingFile: RESTART_PENDING,
     enableFile: ENABLE_FILE,
   });
@@ -124,7 +117,7 @@ export function createRadvdBackend(deps = {}) {
         /* first write */
       }
       if (old === content) return { changed: false, activation: 'none' };
-      fs.mkdirSync(RADVD_DIR, { recursive: true, mode: 0o750 });
+      ensureSharedDir(RADVD_DIR);
       atomicWrite(RADVD_CONF, content);
       return { changed: true, activation: 'reload' };
     });
@@ -194,7 +187,7 @@ export function createRadvdBackend(deps = {}) {
         : { ok: false, reason: `radvd is not installed: ${radvdBinary()} was not found` };
     },
     prepare() {
-      fs.mkdirSync(RADVD_DIR, { recursive: true, mode: 0o750 });
+      ensureSharedDir(RADVD_DIR);
       fs.mkdirSync(path.dirname(ENABLE_FILE), { recursive: true });
     },
     logSource: () => null,

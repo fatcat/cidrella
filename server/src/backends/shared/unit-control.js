@@ -3,7 +3,10 @@
  * as its own systemd unit; the privileged helper restarts, reloads and stops
  * it (utils/privileged.js, with polkit's grant in 49-cidrella.rules), and the
  * reads (installed, running) need no right. Docker has no systemctl: s6
- * supervises the daemon, so a signal by process name does the same job.
+ * supervises the daemon, and the web app asks s6 to signal it (s6-svc). The
+ * daemon runs as an account of its own (SEC-070-10), which the web app could
+ * not signal itself; each run script lets group cidrella control its service
+ * (s6-svperms).
  *
  * A restart or reload that fails both ways leaves a marker, so the next boot
  * (and the helper's next hello) restarts even when change detection sees
@@ -25,6 +28,9 @@ const stderrOf = (err) => err?.stderr?.toString?.().trim();
 const COMMAND_TIMEOUT_MS = 15_000;
 const run = (cmd, args) => runCommand(cmd, args, { timeout: COMMAND_TIMEOUT_MS });
 
+// Where s6-overlay keeps the live service directories.
+const S6_SERVICE_DIR = process.env.S6_SERVICE_DIR || '/run/service';
+
 // systemctl `verb` on `unit` through the privileged helper; throws as
 // runCommand would, with `code` 'ENOENT' where there is no systemctl.
 async function systemctl(verb, unit) {
@@ -33,9 +39,8 @@ async function systemctl(verb, unit) {
 }
 
 /**
- * `unit` is the systemd unit, `processName` the executable s6 runs, and
- * `pidFile` (optional) where the daemon writes its pid, for a reload signal
- * aimed at one process rather than every process of that name.
+ * `unit` is the systemd unit, `processName` the executable (what `pidof`
+ * looks for under s6), and `s6Service` the s6 service that runs it.
  *
  * `enableFile` (optional) is for a daemon s6 keeps down until it is wanted
  * (Kea, which runs only while it serves DHCP): its run script waits for the
@@ -48,7 +53,7 @@ async function systemctl(verb, unit) {
 export function createUnitControl({
   unit,
   processName,
-  pidFile = null,
+  s6Service,
   restartPendingFile,
   enableFile = null,
   disableFile = null,
@@ -70,6 +75,12 @@ export function createUnitControl({
   }
 
   const tell = (action, error = null) => emitUnitEvent(action, { unit, processName, error });
+
+  // s6: -h sends SIGHUP, -t SIGTERM, to the process the run script became.
+  // A service waiting on its flag is the run script itself, which a signal
+  // ends and s6 starts again, to wait once more. Throws, `code` 'ENOENT',
+  // where there is no s6 (a native install whose helper is away).
+  const s6svc = (flag) => run('s6-svc', [flag, path.join(S6_SERVICE_DIR, s6Service)]);
 
   function setRestartPending(pending) {
     try {
@@ -126,12 +137,7 @@ export function createUnitControl({
       if (stderr) console.warn(`systemctl reload ${unit} failed:`, stderr);
     }
     try {
-      if (pidFile) {
-        const pid = parseInt(fs.readFileSync(pidFile, 'utf-8').trim(), 10);
-        if (pid) process.kill(pid, 'SIGHUP');
-      } else {
-        await run('pkill', ['-HUP', '-x', processName]);
-      }
+      await s6svc('-h');
     } catch {
       // The files on disk are ahead of what the daemon loaded. A restart
       // loads them too: the next boot does it, and so does the helper's next
@@ -173,20 +179,14 @@ export function createUnitControl({
       return;
     }
     try {
-      await run('pkill', ['-TERM', '-x', processName]);
+      await s6svc('-t');
       console.log(`${processName} terminated (supervisor will restart)`);
       setRestartPending(false);
       tell('restarted');
-    } catch {
-      if (enableFile || disableFile) {
-        // Not running yet: its run script starts it once the flag allows.
-        setRestartPending(false);
-        tell('restarted');
-        return;
-      }
-      console.warn(`Could not restart ${processName}`);
+    } catch (err) {
+      console.warn(`Could not restart ${processName}:`, stderrOf(err) || err.message);
       setRestartPending(true);
-      tell('restart_failed', 'not running, and no supervisor flag to start it');
+      tell('restart_failed', 'neither systemctl nor s6 could restart it');
     }
   }
 
@@ -214,10 +214,10 @@ export function createUnitControl({
       }
     }
     try {
-      await run('pkill', ['-TERM', '-x', processName]);
+      await s6svc('-t');
       tell('stopped');
     } catch {
-      /* not running */
+      /* no s6 either */
     }
   }
 

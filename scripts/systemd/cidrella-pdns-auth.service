@@ -11,17 +11,22 @@ Documentation=https://github.com/fatcat/cidrella
 
 [Service]
 Type=notify
-User=cidrella
-Group=cidrella
+# Its own account, outside group cidrella (SEC-070-10): it parses packets
+# from the network. Its directory is the web app's, group cidrella-pdns, setgid
+# (scripts/lib/data-dir.sh prepare_daemon_access), and the web app's account
+# is in that group: UMask 0007 leaves what either makes readable and
+# writable to the other.
+User=cidrella-pdns
+Group=cidrella-pdns
 ExecStartPre=/bin/mkdir -p /var/lib/cidrella/pdns/run
 # Output goes to pdns.log, the DNS log CIDRella shows on this stack, with
 # PowerDNS's own timestamps. A shell redirect rather than StandardOutput=append:
 # systemd would create a missing file as root, and CIDRella writes its query
-# lines into the same file as cidrella.
+# lines into the same file as cidrella, through the group.
 ExecStart=/bin/sh -c 'exec /usr/sbin/pdns_server --config-dir=/var/lib/cidrella/pdns/auth --guardian=no --daemon=no --disable-syslog --write-pid=no >>/var/lib/cidrella/pdns/pdns.log 2>&1'
 Restart=on-failure
 RestartSec=3
-UMask=0027
+UMask=0007
 
 # Loopback ports above 1024: no capabilities at all.
 CapabilityBoundingSet=
@@ -30,8 +35,8 @@ AmbientCapabilities=
 # Same sandbox as cidrella-kea@.service.
 ProtectSystem=strict
 ReadWritePaths=/var/lib/cidrella/pdns
-# Group cidrella may reach the privileged helper's socket; this daemon has
-# no business there, and parses packets from the network (SEC-070-10).
+# Its own account keeps it out of group cidrella, which may reach the
+# privileged helper's socket (SEC-070-10); hidden here as well.
 InaccessiblePaths=-/run/cidrella-helper
 ProtectHome=true
 PrivateTmp=true

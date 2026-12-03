@@ -133,6 +133,13 @@ members that keep serving DNS and DHCP from a synced copy.
   and writes its own directory, `/var/lib/cidrella/dns-proxy`, and nothing else. The database
   files become 0640 (they were readable by every local account) with an ACL for the proxy; the
   `acl` package is installed for it. The PowerDNS query log lines are written by the web app.
+- **PowerDNS, Kea and radvd run as accounts of their own.** They ran as `cidrella`, the group
+  that may talk to the privileged helper, which can stop services and start an update; PowerDNS
+  Recursor and Kea parse packets from the network. Now they run as `cidrella-pdns`,
+  `cidrella-kea` and `cidrella-radvd`, and in Docker dnsmasq runs as `cidrella-dnsmasq`. Each
+  writes its own directory under `/var/lib/cidrella`, which the web app shares with it through
+  its group. A daemon that is running restarts once, when the web app starts after the update.
+  In Docker the web app has s6 reload and restart them, and the image no longer carries `sudo`.
 - **DHCP clients are given only a member's own DNS address.** A member reports the addresses
   it answers DNS on, and DHCP clients are given them. Now the controller keeps one only when it
   is in a network CIDRella manages or is the member's own address, and a member can change its

@@ -34,8 +34,15 @@ function open() {
   try {
     fs.mkdirSync(path.dirname(target), { recursive: true });
     // Opened here, not by the stream, so the file exists before it is checked.
-    const fd = fs.openSync(target, 'a', 0o640);
-    inode = fs.fstatSync(fd).ino;
+    const fd = fs.openSync(target, 'a', 0o660);
+    const stat = fs.fstatSync(fd);
+    inode = stat.ino;
+    // The daemons write the same file as an account of their own, through
+    // its group (SEC-070-10): one made here keeps the group's write, which
+    // the umask took.
+    if (stat.uid === process.getuid?.() && (stat.mode & 0o060) !== 0o060) {
+      fs.fchmodSync(fd, (stat.mode & 0o7777) | 0o060);
+    }
     const opened = fs.createWriteStream(target, { fd });
     opened.on('error', (err) => {
       if (stream !== opened) return; // an error from a stream already replaced

@@ -1,7 +1,9 @@
 /**
  * A shared secret between CIDRella and a daemon it controls over HTTP (Kea's
  * control API password, PowerDNS's API key). Generated on first use as one
- * line in `dir/file`, readable only by the service account.
+ * line in `dir/file`. The daemon reads it too, through its group (it runs as
+ * an account of its own, SEC-070-10): the directory 0750 and the file 0640,
+ * in the daemon's setgid directory, so both take its group.
  */
 import crypto from 'crypto';
 import fs from 'fs';
@@ -15,11 +17,11 @@ export function ensureSecret(dir, file) {
   } catch {
     /* not created yet */
   }
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  fs.mkdirSync(dir, { recursive: true, mode: 0o750 });
   const secret = crypto.randomBytes(24).toString('base64url');
   // flag 'wx': two processes creating it at once can't both win.
   try {
-    fs.writeFileSync(target, `${secret}\n`, { mode: 0o600, flag: 'wx' });
+    fs.writeFileSync(target, `${secret}\n`, { mode: 0o640, flag: 'wx' });
     return secret;
   } catch (err) {
     if (err.code === 'EEXIST') return fs.readFileSync(target, 'utf8').trim();

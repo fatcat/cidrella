@@ -305,6 +305,9 @@ export function renderRecursorConfig({
     },
     recursor: {
       socket_dir: runDir,
+      // The control socket rec_control reaches: the web app is in the
+      // daemon's group (cidrella-pdns, SEC-070-10).
+      socket_mode: '660',
       security_poll_suffix: '',
       serve_rfc1918: false,
       forward_zones_recurse: recursion ? [{ zone: '.', forwarders }] : [],

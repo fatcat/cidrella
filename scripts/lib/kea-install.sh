@@ -112,8 +112,14 @@ install_kea() {
     usermod -aG _kea cidrella || { warn "Kea: could not add cidrella to group _kea"; return 1; }
   fi
 
-  make_data_dir "${DATA_DIR:-/var/lib/cidrella}/kea"
-  install_systemd_unit "$slot/scripts/systemd/cidrella-kea@.service" \
-    /etc/systemd/system/cidrella-kea@.service >/dev/null || return 1
+  # The daemons' own account, outside group cidrella (SEC-070-10). run/ is
+  # theirs: the unit makes it.
+  local dir="${DATA_DIR:-/var/lib/cidrella}/kea" changed
+  ensure_service_user cidrella-kea >/dev/null || return 1
+  make_data_dir "$dir"
+  prepare_daemon_access cidrella-kea "$dir" "$dir/run" || return 1
+  changed=$(install_systemd_unit "$slot/scripts/systemd/cidrella-kea@.service" \
+    /etc/systemd/system/cidrella-kea@.service) || return 1
+  [ "$changed" = changed ] && restart_backends_on_boot cidrella-kea@dhcp4 cidrella-kea@dhcp6
   return 0
 }

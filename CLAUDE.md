@@ -211,6 +211,9 @@ Iterate locally; the test LXC is for release-upgrade validation, not day-to-day 
   `grantProxyDbRead` in `utils/proxy-db-access.js` (the DNS proxy's account reads the
   database by an ACL; `prepare_dns_proxy_access` in `scripts/lib/data-dir.sh` is the install and
   update side), `ensure_service_user` in `scripts/lib/systemd-install.sh` (a system account for a unit;
+  `prepare_daemon_access` and `restart_backends_on_boot` in `scripts/lib/data-dir.sh` give a
+  DNS or DHCP daemon's account its group-shared directory and restart it once the web app has
+  the group;
   `install_polkit_rule` beside it swaps a polkit rule in whole, since polkit reloads on the first
   write), `as_service_user`, `write_data_file` and `append_data_file` in
   `scripts/lib/data-dir.sh` (every step a root script takes in `/var/lib/cidrella`: it runs as
@@ -357,7 +360,10 @@ Iterate locally; the test LXC is for release-upgrade validation, not day-to-day 
   with); `reserved-zones.js` for the reserved and site-local names a resolver keeps local; `ensureSecret` and `readSecret` in `secret.js` for a 0600 key file; `removeLogFiles` in `log-files.js` for a retired backend's logs (an adapter's `clearLogs`, run for every backend outside the stack after a switch and at boot); `poolSegments` for a pool minus its
   reserved addresses; `atomicWrite` and `createValidatedFiles` for a rendered config written as
   one checked transaction; `createUnitControl` for starting, stopping, reloading and checking
-  a daemon (`installed`, `awaitStopped`), with `enableFile` for one s6 keeps down until wanted
+  a daemon (`installed`, `awaitStopped`; `s6Service` names its s6 service, which Docker
+  signals through `s6-svc` since the daemon runs as its own account), `ensureSharedDir` in
+  `daemon-dir.js` for a daemon's directory (setgid, shared with the daemon's account through
+  its group, SEC-070-10), with `enableFile` for one s6 keeps down until wanted
   and `disableFile` for one that runs unless told not to, dnsmasq),
   `utils/preflight.js` (`isPreflightBoot`: update.sh's probe, which must not touch a host service),
   `utils/ntp-status.js` (`getNtpStatus`: is the clock synchronized),

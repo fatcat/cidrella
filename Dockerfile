@@ -33,7 +33,6 @@ RUN apk add --no-cache \
     openssl \
     iputils \
     bind-tools \
-    sudo \
     tzdata \
     logrotate \
     libcap && \
@@ -106,13 +105,17 @@ RUN addgroup -g 65531 cidrella-helper && \
     done && \
     setcap cap_net_raw+ep "$(readlink -f "$(command -v arping)")"
 
-# Allow cidrella user to send signals to dnsmasq.
-# nmap was in this allowlist historically but the app never called it;
-# removed in v0.4.10 to drop both the unused binary and its wildcard
-# sudoers rule. arping went in 0.6.3: the privileged helper runs it.
-RUN echo 'cidrella ALL=(root) NOPASSWD: /usr/bin/kill -HUP [0-9]*' > /etc/sudoers.d/cidrella-dnsmasq && \
-    echo 'cidrella ALL=(root) NOPASSWD: /usr/bin/pkill -TERM -x dnsmasq' >> /etc/sudoers.d/cidrella-dnsmasq && \
-    chmod 440 /etc/sudoers.d/cidrella-dnsmasq
+# The DNS and DHCP daemons' accounts (SEC-070-10): they parse packets from
+# the network, so they run outside group cidrella, which may reach the
+# privileged helper's socket. Each writes its own directory under /data, the
+# web app's with the daemon's group, setgid; the web app joins each group at
+# start (init-data.sh). Both PowerDNS daemons share one. The web app has s6
+# signal them (s6-svc): each run script lets group cidrella control its
+# service (s6-svperms).
+RUN for acct in cidrella-dnsmasq:65526 cidrella-pdns:65527 cidrella-kea:65528 cidrella-radvd:65529; do \
+      addgroup -g "${acct#*:}" "${acct%%:*}" && \
+      adduser -D -u "${acct#*:}" -G "${acct%%:*}" -H -s /sbin/nologin "${acct%%:*}" || exit 1; \
+    done
 
 # Set up app directory
 WORKDIR /app

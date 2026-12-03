@@ -69,6 +69,14 @@ describe('the query log for the DNS backend', () => {
     expect(lines[2]).toMatch(/ from fd00::5, NOERROR, 2 ms$/);
   });
 
+  it("makes the log writable by the daemons' group, which write it as their own account (SEC-070-10)", async () => {
+    registry.source = { path: file, proxyQueries: true };
+    bindQueryLog();
+    writeQueryLine(entry('10.0.0.7'));
+    await settle();
+    expect(fs.statSync(file).mode & 0o777).toBe(0o660);
+  });
+
   it('writes nothing for a backend that logs its own queries', async () => {
     registry.source = { path: file, querySourceIp: () => null };
     bindQueryLog();

@@ -295,7 +295,7 @@ ssh "$SSH_TARGET" "
 
 # Compare and update systemd units
 for UNIT in cidrella.service cidrella-dnsmasq.service cidrella-anomaly.service cidrella-dns-proxy.service \
-  cidrella-helper.service cidrella-pdns-auth.service cidrella-pdns-recursor.service; do
+  cidrella-helper.service; do
   SRC="${INSTALL_DIR}/scripts/systemd/${UNIT}"
   DST="/etc/systemd/system/${UNIT}"
   CHANGED=$(ssh "$SSH_TARGET" "
@@ -314,6 +314,21 @@ for UNIT in cidrella.service cidrella-dnsmasq.service cidrella-anomaly.service c
     ok "Updated ${UNIT}"
   fi
 done
+
+# PowerDNS, Kea and radvd where installed: their accounts, their directories
+# and their units, as update.sh does (SEC-070-10). A daemon whose unit changed
+# restarts when the web app next starts, below.
+ssh "$SSH_TARGET" "
+  . ${INSTALL_DIR}/scripts/lib/log.sh
+  . ${INSTALL_DIR}/scripts/lib/systemd-install.sh
+  . ${INSTALL_DIR}/scripts/lib/data-dir.sh
+  for lib in kea pdns radvd; do
+    [ -f ${INSTALL_DIR}/scripts/lib/\$lib-install.sh ] || continue
+    . ${INSTALL_DIR}/scripts/lib/\$lib-install.sh
+    if \${lib}_installed; then install_\$lib ${INSTALL_DIR} || echo \"[WARN] \$lib setup failed\"; fi
+  done
+"
+UNITS_UPDATED=true
 
 if [ "$UNITS_UPDATED" = true ]; then
   ssh "$SSH_TARGET" "systemctl daemon-reload"

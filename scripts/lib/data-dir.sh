@@ -44,6 +44,57 @@ make_data_dir() {
   as_service_user mkdir -p -m 0750 "$1"
 }
 
+# prepare_daemon_access ACCOUNT DIR [RUN_DIR]: a DNS or DHCP daemon that runs
+# as its own account (SEC-070-10: cidrella-pdns, cidrella-kea, cidrella-radvd),
+# outside group cidrella, so it cannot reach the privileged helper's socket.
+# ensure_service_user made the account first. Its directory DIR stays the web
+# app's, with the daemon's group, setgid: the web app's account joins that
+# group, and what either makes there (the units' UMask 0007) the other may
+# read and write. Everything the web app owns in DIR takes the group and its
+# write. RUN_DIR, when given, is the daemon's own (Kea wants its socket
+# directory 0750 or stricter): one the web app made, as releases before
+# 0.7.0 did, is removed, and the unit makes it again as the daemon. It holds
+# a pid and a lock file, nothing kept. Every step in the data directory runs
+# as the service user, and only on what it owns: never through a link.
+prepare_daemon_access() {
+  local account="${1:?account required}"
+  local dir="${2:?directory required}"
+  local run_dir="${3:-}"
+  if ! id -nG "$CIDRELLA_SERVICE_USER" 2>/dev/null | tr ' ' '\n' | grep -qx "$account"; then
+    usermod -aG "$account" "$CIDRELLA_SERVICE_USER" || return 1
+  fi
+  # From /: find, as the service user, must be able to return to where it
+  # started (root's home is closed to it).
+  (
+    cd / || exit 1
+    as_service_user mkdir -p "$dir" || exit 1
+    if [ -n "$run_dir" ] &&
+      [ -n "$(as_service_user find "$run_dir" -maxdepth 0 -type d -user "$CIDRELLA_SERVICE_USER" 2>/dev/null)" ]; then
+      as_service_user rm -rf -- "$run_dir" || exit 1
+    fi
+    as_service_user find "$dir" -user "$CIDRELLA_SERVICE_USER" ! -type l -exec chgrp "$account" {} + || exit 1
+    as_service_user find "$dir" -user "$CIDRELLA_SERVICE_USER" -type d -exec chmod g+rwxs {} + || exit 1
+    as_service_user find "$dir" -user "$CIDRELLA_SERVICE_USER" -type f -exec chmod g+rw {} + || exit 1
+  )
+}
+
+# restart_backends_on_boot UNIT...: when any UNIT is running, the web app
+# restarts its DNS and DHCP backends at its next start
+# (BACKEND_RESTART_MARKER in server/src/config/defaults.js). A daemon whose
+# unit changed account restarts then, once the web app runs with that
+# account's group, never before: until then the old daemon and the old web
+# app keep sharing the directory as before.
+restart_backends_on_boot() {
+  local unit data_dir="${DATA_DIR:-/var/lib/cidrella}"
+  for unit in "$@"; do
+    if systemctl is-active --quiet "$unit" 2>/dev/null; then
+      make_data_dir "$data_dir/runtime" || return 1
+      date -u +%Y-%m-%dT%H:%M:%SZ | write_data_file "$data_dir/runtime/restart-backends-on-boot"
+      return
+    fi
+  done
+}
+
 # prepare_dns_proxy_access: what the DNS proxy needs to run as its own
 # account, cidrella-dns (SEC-070-06), which ensure_service_user made first.
 # The web app's account joins its group, to reach its socket. The proxy's

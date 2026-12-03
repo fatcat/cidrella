@@ -14,20 +14,21 @@ Entries under **Will not fix** are decided: the maintainer chose to leave them. 
 the behavior they describe is explained when someone runs into it. Do not raise or fix them
 again unless the maintainer reopens one.
 
-#### SEC-070-10: The other daemons running as `cidrella` can reach the helper's socket
+#### SEC-070-11: Every local account can read some files in the data directory
 
-**low**, found while fixing SEC-070-06, 2026-12-02. `scripts/systemd/cidrella-pdns-recursor.service`, `cidrella-pdns-auth.service`, `cidrella-kea@.service`, `cidrella-radvd.service`, `server/src/helper/main.js`
+**low**, confirmed on testerella while fixing SEC-070-10, 2026-12-03. `/var/lib/cidrella` (0755), `scripts/systemd/cidrella.service` (no `UMask=`)
 
-- **What happens:** PowerDNS Recursor and Authoritative, Kea and radvd run as `cidrella`, so
-  they are in the group that may connect to `/run/cidrella-helper/helper.sock`. Recursor and
-  Kea parse packets from the network; a flaw there could ask the helper for unit stops and an
-  update. Their units confine their writes to their own directories, but not their connects.
-- **Why:** The helper trusts group `cidrella`; it has no peer check, since Node exposes no
-  `SO_PEERCRED`.
-- **Done so far:** the four systemd units carry `InaccessiblePaths=-/run/cidrella-helper`
-  (2026-12-02). Docker has no such sandbox: there they still reach it.
-- **Fix:** Their own accounts, as the DNS proxy has (SEC-070-06), or a peer check in the helper
-  through a native `SO_PEERCRED`.
+- **What happens:** An account outside group `cidrella`, the daemons' own included
+  (`cidrella-kea`, `cidrella-pdns`, `cidrella-radvd`), can read `update.log`, `events.jsonl`,
+  `releases-manifest.cache.json`, `snapshots/*/metadata.json`, `sync/identity.crt` and the
+  dnsmasq configs and leases. Nothing secret was found among them (the identity certificate is
+  public, its key is not readable), but the configs and leases name every host.
+- **Why:** The data directory is 0755 and the web app creates files under the default umask,
+  0022. dnsmasq on a native install reads its configs as its package's user, so they need the
+  world read; the rest does not.
+- **Fix:** Make the data directory 0750 (or 0711) and give dnsmasq's user its directory through
+  a group, as SEC-070-10 does for the other daemons; or hide the rest of the data directory from
+  the daemon units with `InaccessiblePaths=`, as the DNS proxy's unit does.
 
 ---
 

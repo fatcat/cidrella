@@ -44,13 +44,15 @@ describe('pruneLegalLogs', () => {
 });
 
 describe('Kea control secret', () => {
-  it('is made once, readable only by its owner, and read back the same', () => {
+  it("is made once, readable by its owner and the daemon's group alone, and read back the same", () => {
     expect(readKeaSecret()).toBeNull();
     const secret = ensureKeaSecret();
     expect(secret).toMatch(/^[A-Za-z0-9_-]{32}$/);
     expect(ensureKeaSecret()).toBe(secret);
     expect(readKeaSecret()).toBe(secret);
     const file = path.join(DATA_DIR, 'kea', 'secret', 'api-pw');
-    expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+    // Kea reads it as cidrella-kea, through the group (SEC-070-10).
+    expect(fs.statSync(file).mode & 0o777).toBe(0o640);
+    expect(fs.statSync(path.dirname(file)).mode & 0o777).toBe(0o750);
   });
 });

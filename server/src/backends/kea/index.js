@@ -18,6 +18,7 @@ import { selectInterfaceNames } from '../../utils/interface-config.js';
 import { normalizeDuid } from '../../utils/duid.js';
 import { declareSupport } from '../features.js';
 import { atomicWrite, createValidatedFiles } from '../shared/validated-files.js';
+import { ensureSharedDir } from '../shared/daemon-dir.js';
 import { createUnitControl } from '../shared/unit-control.js';
 import { removeLogFiles } from '../shared/log-files.js';
 import { findExecutable } from '../../utils/executable.js';
@@ -120,6 +121,7 @@ export function createKeaBackend(deps = {}) {
       createUnitControl({
         unit: unitName(family),
         processName: `kea-dhcp${family}`,
+        s6Service: `kea-dhcp${family}`,
         restartPendingFile: RESTART_PENDING,
         enableFile: enableFlagPath(family),
       }),
@@ -355,12 +357,12 @@ export function createKeaBackend(deps = {}) {
       await applyActivation('restart');
       await this.awaitRunning();
     },
-    // Kea refuses a control-socket directory looser than 0750.
+    // Shared with the daemons' account, cidrella-kea (SEC-070-10). run/,
+    // which Kea wants 0750 or stricter, is the daemon's own: its unit or run
+    // script makes it, never the web app.
     prepare() {
-      fs.mkdirSync(KEA_LOG_DIR, { recursive: true });
-      fs.mkdirSync(keaEnv().KEA_CONTROL_SOCKET_DIR, { recursive: true, mode: 0o750 });
-      fs.chmodSync(keaEnv().KEA_CONTROL_SOCKET_DIR, 0o750);
-      fs.mkdirSync(KEA_DIR, { recursive: true });
+      ensureSharedDir(KEA_DIR);
+      ensureSharedDir(KEA_LOG_DIR);
       ensureKeaSecret();
     },
     // The legal log keeps as long as the audit log does.

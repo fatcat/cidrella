@@ -483,6 +483,16 @@ unset for the child).
   unit makes `sync/`, `certs/`, `backups/`, `snapshots/`, `runtime/` and the
   helper's socket inaccessible to it. The query lines the DNS backend's log
   carries for PowerDNS are written by the web app from the proxy's query rows.
+  The DNS and DHCP daemons follow the same rule (SEC-070-10): PowerDNS runs as
+  `cidrella-pdns`, Kea as `cidrella-kea`, radvd as `cidrella-radvd`, and in
+  Docker dnsmasq as `cidrella-dnsmasq` (natively it drops to its package's
+  user). Each daemon's directory is the web app's, with the daemon's group,
+  setgid, and the web app's account is in that group; the units' UMask 0007
+  leaves what either makes usable to the other (`prepare_daemon_access` in
+  `scripts/lib/data-dir.sh`, `init-data.sh` in Docker,
+  `backends/shared/daemon-dir.js`). Kea's `run/` is its own, 0750. In Docker
+  the web app reloads and restarts them through s6 (`s6-svc`), which each run
+  script lets group `cidrella` do (`s6-svperms`).
 - **Talking to it.** The web app's client (`utils/dns-proxy-client.js`)
   connects to `DATA_DIR/dns-proxy/dns-proxy.sock` (0660; the path must fit
   in 107 bytes) and sends one JSON object per line (`dns-proxy/protocol.js`).

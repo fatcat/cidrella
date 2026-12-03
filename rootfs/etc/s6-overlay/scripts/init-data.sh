@@ -75,16 +75,31 @@ fi
 addgroup -g "$PGID" cidrella
 adduser -D -u "$PUID" -G cidrella -H -s /sbin/nologin cidrella
 
-# Create dnsmasq log file so the Node process can read it
-touch /data/dnsmasq/dnsmasq.log
-chmod 644 /data/dnsmasq/dnsmasq.log
-
-# The web app reaches the DNS proxy's socket through the proxy's group.
-addgroup cidrella cidrella-dns 2>/dev/null
+# The web app reaches the DNS proxy's socket through the proxy's group, and
+# shares each DNS and DHCP daemon's directory through that daemon's group.
+for group in cidrella-dns cidrella-dnsmasq cidrella-pdns cidrella-kea cidrella-radvd; do
+  addgroup cidrella "$group" 2>/dev/null
+done
 
 # Set ownership on data directory
 chown -R "$PUID:$PGID" /data
 echo "Data directory owned by cidrella (PUID=$PUID PGID=$PGID)"
+
+# The DNS and DHCP daemons run as accounts of their own (SEC-070-10). Each
+# directory stays the web app's, with the daemon's group, setgid, and group
+# read and write on what is in it: what either one makes there, the other may
+# use (the run scripts' umask 0007). dnsmasq's log is made here so both can
+# write it. Kea's run/ is the daemon's own (kea.sh).
+mkdir -p /data/pdns /data/kea /data/radvd
+touch /data/dnsmasq/dnsmasq.log
+for pair in dnsmasq:cidrella-dnsmasq pdns:cidrella-pdns kea:cidrella-kea radvd:cidrella-radvd; do
+  dir="/data/${pair%%:*}"
+  group="${pair#*:}"
+  find "$dir" -path /data/kea/run -prune -o ! -type l -exec chown "$PUID:$group" {} +
+  find "$dir" -path /data/kea/run -prune -o -type d -exec chmod g+rwxs {} +
+  find "$dir" -path /data/kea/run -prune -o -type f -exec chmod g+rw {} +
+done
+if [ -d /data/kea/run ]; then chown -R cidrella-kea:cidrella-kea /data/kea/run; fi
 
 # The DNS proxy runs as cidrella-dns (SEC-070-06): it writes its own
 # directory alone, the web app's, group cidrella-dns, setgid, and reads the
@@ -99,7 +114,13 @@ chown -R "$PUID:cidrella-dns" /data/dns-proxy
 chmod 2770 /data/dns-proxy
 chmod 0640 /data/dns-proxy/dns-proxy-config.json 2>/dev/null
 if setfacl -m u:cidrella-dns:x /data 2>/dev/null; then
+  # A fresh volume has no database yet. An if, not a bare test, so the
+  # script's status is not that of the last file found missing: s6 counts
+  # init-data as failed then and starts nothing that depends on it.
   for db in /data/cidrella.db /data/cidrella.db-wal /data/cidrella.db-shm; do
-    [ -f "$db" ] && setfacl -m u:cidrella-dns:r "$db" && chmod 0640 "$db"
+    if [ -f "$db" ]; then
+      setfacl -m u:cidrella-dns:r "$db" && chmod 0640 "$db"
+    fi
   done
 fi
+exit 0

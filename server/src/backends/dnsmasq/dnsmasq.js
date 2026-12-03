@@ -34,7 +34,6 @@ import {
   DHCP_HOSTS_DIR,
   DISABLE_FILE,
   DNSMASQ_CONF,
-  DNSMASQ_PID,
   HOSTS_DIR,
   RESTART_PENDING,
 } from './paths.js';
@@ -410,7 +409,7 @@ export function regenerateDnsmasqConf(_db) {
 const dnsmasqUnit = createUnitControl({
   unit: 'cidrella-dnsmasq',
   processName: 'dnsmasq',
-  pidFile: DNSMASQ_PID,
+  s6Service: 'dnsmasq',
   restartPendingFile: RESTART_PENDING,
   disableFile: DISABLE_FILE,
 });

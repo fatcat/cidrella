@@ -124,10 +124,15 @@ install_pdns() {
     fi
   done
 
-  make_data_dir "${DATA_DIR:-/var/lib/cidrella}/pdns"
-  install_systemd_unit "$slot/scripts/systemd/cidrella-pdns-auth.service" \
-    /etc/systemd/system/cidrella-pdns-auth.service >/dev/null || return 1
-  install_systemd_unit "$slot/scripts/systemd/cidrella-pdns-recursor.service" \
-    /etc/systemd/system/cidrella-pdns-recursor.service >/dev/null || return 1
+  # Both daemons share one account, outside group cidrella (SEC-070-10).
+  local dir="${DATA_DIR:-/var/lib/cidrella}/pdns" changed=""
+  ensure_service_user cidrella-pdns >/dev/null || return 1
+  make_data_dir "$dir"
+  prepare_daemon_access cidrella-pdns "$dir" || return 1
+  for unit in cidrella-pdns-auth cidrella-pdns-recursor; do
+    changed+=$(install_systemd_unit "$slot/scripts/systemd/$unit.service" \
+      "/etc/systemd/system/$unit.service") || return 1
+  done
+  [ -n "$changed" ] && restart_backends_on_boot cidrella-pdns-auth cidrella-pdns-recursor
   return 0
 }

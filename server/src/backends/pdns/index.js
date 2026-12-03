@@ -33,6 +33,7 @@ import { atomicWrite, createValidatedFiles } from '../shared/validated-files.js'
 import { createUnitControl } from '../shared/unit-control.js';
 import { removeLogFiles } from '../shared/log-files.js';
 import { ensureSecret, readSecret } from '../shared/secret.js';
+import { ensureSharedDir } from '../shared/daemon-dir.js';
 import { loadDnsZones } from '../shared/dns-zone-model.js';
 import {
   API_KEY_FILE,
@@ -136,6 +137,7 @@ export function createPdnsBackend(deps = {}) {
       createUnitControl({
         unit: unitName(daemon),
         processName: processName(daemon),
+        s6Service: `pdns-${daemon}`,
         restartPendingFile: RESTART_PENDING,
         enableFile: enableFlagPath(daemon),
       }),
@@ -488,16 +490,18 @@ export function createPdnsBackend(deps = {}) {
     // the gsqlite3 schema when missing) and pdns.conf. A changed pdns.conf
     // takes effect at the next activate().
     prepare() {
-      for (const dir of [PDNS_DIR, AUTH_DIR, RECURSOR_DIR, RUN_DIR]) {
-        fs.mkdirSync(dir, { recursive: true, mode: 0o750 });
-      }
+      // Shared with the daemons' account, cidrella-pdns (SEC-070-10).
+      for (const dir of [PDNS_DIR, AUTH_DIR, RECURSOR_DIR, RUN_DIR]) ensureSharedDir(dir);
       const apiKey = ensureSecret(SECRET_DIR, API_KEY_FILE);
       if (!fs.existsSync(AUTH_DB)) {
         const schema = sqliteSchemaPath();
         if (!schema) throw new Error('PowerDNS is not installed: no gsqlite3 schema was found');
         // An empty file is a new database to SQLite; creating it first sets
-        // the mode, and SQLite gives its journal the same one.
-        fs.writeFileSync(AUTH_DB, '', { mode: 0o600 });
+        // the mode, and SQLite gives its journal the same one. Authoritative
+        // writes it as cidrella-pdns, through the group.
+        fs.writeFileSync(AUTH_DB, '', { mode: 0o660 });
+        // The umask would take the group's write.
+        fs.chmodSync(AUTH_DB, 0o660);
         const pdnsDb = new Database(AUTH_DB);
         try {
           pdnsDb.exec(fs.readFileSync(schema, 'utf8'));
@@ -519,7 +523,7 @@ export function createPdnsBackend(deps = {}) {
         /* first render */
       }
       if (conf !== old) {
-        atomicWrite(AUTH_CONF, conf, { mode: 0o600 });
+        atomicWrite(AUTH_CONF, conf, { mode: 0o640 });
         if (old !== null) {
           fs.mkdirSync(path.dirname(RESTART_PENDING), { recursive: true });
           fs.writeFileSync(RESTART_PENDING, new Date().toISOString());

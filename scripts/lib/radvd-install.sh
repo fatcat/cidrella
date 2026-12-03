@@ -47,8 +47,13 @@ install_radvd() {
     systemctl mask radvd >/dev/null 2>&1 || true
   fi
 
-  make_data_dir "${DATA_DIR:-/var/lib/cidrella}/radvd"
-  install_systemd_unit "$slot/scripts/systemd/cidrella-radvd.service" \
-    /etc/systemd/system/cidrella-radvd.service >/dev/null || return 1
+  # Its own account, outside group cidrella (SEC-070-10).
+  local dir="${DATA_DIR:-/var/lib/cidrella}/radvd" changed
+  ensure_service_user cidrella-radvd >/dev/null || return 1
+  make_data_dir "$dir"
+  prepare_daemon_access cidrella-radvd "$dir" || return 1
+  changed=$(install_systemd_unit "$slot/scripts/systemd/cidrella-radvd.service" \
+    /etc/systemd/system/cidrella-radvd.service) || return 1
+  [ "$changed" = changed ] && restart_backends_on_boot cidrella-radvd
   return 0
 }

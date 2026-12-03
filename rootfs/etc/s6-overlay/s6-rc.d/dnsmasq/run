@@ -2,11 +2,14 @@
 # dnsmasq serves DNS and DHCP unless another stack does: while CIDRella's
 # disable flag exists (backends/dnsmasq/paths.js DISABLE_FILE) this waits.
 #
-# It drops to cidrella, as Kea and PowerDNS run, so CIDRella can signal it:
-# a reload (SIGHUP) and a stop (TERM) from the cidrella account. Dropped to
-# its default user, every signal was refused (EPERM) and config changes
-# never reached the running dnsmasq.
+# It drops to cidrella-dnsmasq, outside group cidrella (SEC-070-10), in the
+# web app's directory with its group (init-data.sh). CIDRella reloads (HUP)
+# and stops (TERM) it through s6 (s6-svc), which group cidrella may control.
+# Group cidrella may control this service (s6-svc), while it waits too: the
+# web app reloads, restarts and stops it that way, since it cannot signal
+# another account.
+s6-svperms -O cidrella .
 while [ -f /data/runtime/dnsmasq.disabled ]; do
   sleep 1
 done
-exec dnsmasq --keep-in-foreground --user=cidrella --group=cidrella --conf-file=/data/dnsmasq/dnsmasq.conf
+exec dnsmasq --keep-in-foreground --user=cidrella-dnsmasq --group=cidrella-dnsmasq --conf-file=/data/dnsmasq/dnsmasq.conf

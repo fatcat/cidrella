@@ -282,8 +282,34 @@ if [ -f "$_proxy_unit_src" ] && [ -f "$_proxy_unit_dst" ] && ! cmp -s "$_proxy_u
     _proxy_unit_restored=true
 fi
 
+# The same for the DNS and DHCP daemons' units: 0.7.0 runs PowerDNS, Kea and
+# radvd as accounts of their own (SEC-070-10), and a release from before it
+# runs them as cidrella. The service user stays in their groups, so the files
+# they made stay usable. Kea's run/ is cidrella-kea's own, 0750, where a Kea
+# running as cidrella could not write its pid: removed, the restored unit
+# makes it again (rm never follows a link it is given).
+_daemon_units_restored=()
+for _unit in cidrella-pdns-auth.service cidrella-pdns-recursor.service cidrella-kea@.service cidrella-radvd.service; do
+  _src="$INACTIVE_SLOT/scripts/systemd/$_unit"
+  _dst="/etc/systemd/system/$_unit"
+  if [ -f "$_src" ] && [ -f "$_dst" ] && ! cmp -s "$_src" "$_dst"; then
+    install -m 0644 -o root -g root "$_src" "$_dst.new" && mv -f "$_dst.new" "$_dst" &&
+      _daemon_units_restored+=("$_unit")
+  fi
+done
+if [ ${#_daemon_units_restored[@]} -gt 0 ] && ! grep -q '^User=cidrella-kea' "$INACTIVE_SLOT/scripts/systemd/cidrella-kea@.service" 2>/dev/null; then
+  _kea_run="${DATA_DIR:-/var/lib/cidrella}/kea/run"
+  if [ -d "$_kea_run" ] && [ ! -L "$_kea_run" ] && [ "$(stat -c %U "$_kea_run")" = cidrella-kea ]; then
+    rm -rf -- "$_kea_run"
+  fi
+fi
+
 info "Reloading systemd..."
 systemctl daemon-reload
+if [ ${#_daemon_units_restored[@]} -gt 0 ]; then
+  systemctl try-restart cidrella-pdns-auth cidrella-pdns-recursor 'cidrella-kea@*' cidrella-radvd 2>/dev/null ||
+    warn "A DNS or DHCP daemon did not restart; the web app restarts it when it serves"
+fi
 
 # The processes of their own a release may or may not have: the DNS proxy
 # and the privileged helper. A release from before one does its job in the

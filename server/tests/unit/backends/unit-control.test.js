@@ -1,6 +1,8 @@
 /**
  * createUnitControl without systemctl (Docker): s6 supervises the daemon,
- * and a daemon kept down until wanted (Kea) waits on its enable file.
+ * the web app asks s6 to signal it (s6-svc: the daemon runs as an account of
+ * its own, SEC-070-10), and a daemon kept down until wanted (Kea) waits on
+ * its enable file.
  */
 import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from 'vitest';
 import fs from 'fs';
@@ -29,15 +31,24 @@ const enableFile = path.join(dir, 'runtime', 'kea-dhcp4.enabled');
 const restartPendingFile = path.join(dir, 'runtime', 'restart-pending');
 
 const noSystemctl = Object.assign(new Error('spawn systemctl ENOENT'), { code: 'ENOENT' });
-const notRunning = Object.assign(new Error('pkill: no process'), { status: 1 });
+const noS6 = Object.assign(new Error('spawn s6-svc ENOENT'), { code: 'ENOENT' });
+const notRunning = Object.assign(new Error('pidof: no process'), { status: 1 });
 
-// No systemctl; pkill finds the daemon or not.
-function host({ running }) {
+// No systemctl. Under s6 (Docker) s6-svc is there; on a native install whose
+// helper is away there is neither. pidof finds the daemon or not.
+function host({ running, s6 = true }) {
   execFileSync.mockImplementation((cmd) => {
     if (cmd === 'systemctl') throw noSystemctl;
-    if (cmd === 'pkill' && !running) throw notRunning;
+    if (cmd === 's6-svc' && !s6) throw noS6;
+    if (cmd === 'pidof' && !running) throw notRunning;
   });
 }
+const s6svc = (flag, service) => [
+  's6-svc',
+  [flag, path.join('/run/service', service)],
+  expect.any(Object),
+];
+const signals = () => execFileSync.mock.calls.filter(([cmd]) => ['pkill', 'kill'].includes(cmd));
 
 beforeEach(() => {
   execFileSync.mockReset();
@@ -49,6 +60,7 @@ describe('createUnitControl under s6', () => {
     createUnitControl({
       unit: 'cidrella-kea@dhcp4',
       processName: 'kea-dhcp4',
+      s6Service: 'kea-dhcp4',
       restartPendingFile,
       enableFile,
     });
@@ -61,15 +73,21 @@ describe('createUnitControl under s6', () => {
     expect(unit.restartPending()).toBe(false);
   });
 
-  it('restarts a running daemon by TERM and keeps it enabled', async () => {
+  it('restarts a running daemon by a TERM s6 sends, and keeps it enabled', async () => {
     host({ running: true });
     await control().restart();
-    expect(execFileSync).toHaveBeenCalledWith(
-      'pkill',
-      ['-TERM', '-x', 'kea-dhcp4'],
-      expect.any(Object),
-    );
+    expect(execFileSync).toHaveBeenCalledWith(...s6svc('-t', 'kea-dhcp4'));
+    expect(signals()).toEqual([]);
     expect(fs.existsSync(enableFile)).toBe(true);
+  });
+
+  it('reloads by a HUP s6 sends, never a signal of its own', async () => {
+    host({ running: true });
+    const unit = control();
+    await unit.reload();
+    expect(execFileSync).toHaveBeenCalledWith(...s6svc('-h', 'kea-dhcp4'));
+    expect(signals()).toEqual([]);
+    expect(unit.restartPending()).toBe(false);
   });
 
   it('stops by removing the file first, so s6 does not start it again', async () => {
@@ -78,21 +96,20 @@ describe('createUnitControl under s6', () => {
     await unit.restart();
     await unit.stop();
     expect(fs.existsSync(enableFile)).toBe(false);
-    expect(execFileSync).toHaveBeenLastCalledWith(
-      'pkill',
-      ['-TERM', '-x', 'kea-dhcp4'],
-      expect.any(Object),
-    );
+    expect(execFileSync).toHaveBeenLastCalledWith(...s6svc('-t', 'kea-dhcp4'));
   });
 
-  it('marks a restart pending for a daemon with no enable file that is not running', async () => {
-    host({ running: false });
+  it('marks a restart pending where neither systemctl nor s6 answers', async () => {
+    host({ running: false, s6: false });
     const unit = createUnitControl({
       unit: 'cidrella-dnsmasq',
       processName: 'dnsmasq',
+      s6Service: 'dnsmasq',
       restartPendingFile,
     });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     await unit.restart();
+    warn.mockRestore();
     expect(unit.restartPending()).toBe(true);
   });
 
@@ -109,6 +126,7 @@ describe('createUnitControl with a disable flag (dnsmasq)', () => {
     createUnitControl({
       unit: 'cidrella-dnsmasq',
       processName: 'dnsmasq',
+      s6Service: 'dnsmasq',
       restartPendingFile,
       disableFile,
     });
@@ -148,7 +166,12 @@ describe('createUnitControl with a disable flag (dnsmasq)', () => {
 
 describe('awaitStopped', () => {
   const unit = () =>
-    createUnitControl({ unit: 'cidrella-dnsmasq', processName: 'dnsmasq', restartPendingFile });
+    createUnitControl({
+      unit: 'cidrella-dnsmasq',
+      processName: 'dnsmasq',
+      s6Service: 'dnsmasq',
+      restartPendingFile,
+    });
 
   it('returns once the daemon has exited', async () => {
     let checks = 0;
@@ -170,7 +193,12 @@ describe('awaitStopped', () => {
 
 describe('createUnitControl under systemd', () => {
   const control = () =>
-    createUnitControl({ unit: 'cidrella-dnsmasq', processName: 'dnsmasq', restartPendingFile });
+    createUnitControl({
+      unit: 'cidrella-dnsmasq',
+      processName: 'dnsmasq',
+      s6Service: 'dnsmasq',
+      restartPendingFile,
+    });
 
   it('never sends a TERM by name when systemctl refuses a stop', async () => {
     execFileSync.mockImplementation((cmd) => {
@@ -207,7 +235,12 @@ describe('createUnitControl under systemd', () => {
 
 describe('the events a daemon change emits', () => {
   const control = () =>
-    createUnitControl({ unit: 'cidrella-dnsmasq', processName: 'dnsmasq', restartPendingFile });
+    createUnitControl({
+      unit: 'cidrella-dnsmasq',
+      processName: 'dnsmasq',
+      s6Service: 'dnsmasq',
+      restartPendingFile,
+    });
   let seen;
   const listen = (event) => seen.push(event.action);
   beforeEach(() => {
@@ -223,8 +256,8 @@ describe('the events a daemon change emits', () => {
     expect(seen).toEqual(['restarted', 'stopped']);
   });
 
-  it('says restart_failed when neither systemctl nor a signal can restart it', async () => {
-    host({ running: false });
+  it('says restart_failed when neither systemctl nor s6 can restart it', async () => {
+    host({ running: false, s6: false });
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     await control().restart();
     warn.mockRestore();
@@ -245,11 +278,12 @@ describe('a hung systemctl', () => {
         expect(options.timeout).toBeGreaterThan(0);
         throw Object.assign(new Error('timed out'), { code: 'ETIMEDOUT', killed: true });
       }
-      if (cmd === 'pkill') throw notRunning;
+      if (cmd === 's6-svc') throw noS6;
     });
     const unit = createUnitControl({
       unit: 'cidrella-dnsmasq',
       processName: 'dnsmasq',
+      s6Service: 'dnsmasq',
       restartPendingFile,
     });
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -267,6 +301,7 @@ describe('createUnitControl in a preflight boot', () => {
     const control = createUnitControl({
       unit: 'cidrella-kea@dhcp4',
       processName: 'kea-dhcp4',
+      s6Service: 'kea-dhcp4',
       restartPendingFile,
       enableFile,
     });
@@ -288,7 +323,12 @@ describe('createUnitControl in a preflight boot', () => {
 describe('createUnitControl with the privileged helper', () => {
   afterEach(() => vi.unstubAllEnvs());
   const control = () =>
-    createUnitControl({ unit: 'cidrella-dnsmasq', processName: 'dnsmasq', restartPendingFile });
+    createUnitControl({
+      unit: 'cidrella-dnsmasq',
+      processName: 'dnsmasq',
+      s6Service: 'dnsmasq',
+      restartPendingFile,
+    });
 
   it('has the helper restart, reload and stop it, and reads the state itself', async () => {
     vi.stubEnv('CIDRELLA_HELPER_SOCKET', '/run/cidrella-helper/helper.sock');
@@ -317,7 +357,7 @@ describe('createUnitControl with the privileged helper', () => {
     vi.stubEnv('CIDRELLA_HELPER_SOCKET', '/run/cidrella-helper/helper.sock');
     helperRun.mockReset().mockResolvedValue(null);
     execFileSync.mockImplementation((cmd) => {
-      if (cmd === 'pkill') throw notRunning;
+      if (cmd === 's6-svc') throw noS6;
     });
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const unit = control();
@@ -329,9 +369,10 @@ describe('createUnitControl with the privileged helper', () => {
   it('marks a restart pending when a reload reaches the daemon neither way', async () => {
     vi.stubEnv('CIDRELLA_HELPER_SOCKET', '/run/cidrella-helper/helper.sock');
     helperRun.mockReset().mockResolvedValue(null);
-    // The web app's account cannot signal a daemon that runs as another.
+    // No s6 on a native install: the web app's account cannot signal a
+    // daemon that runs as another (SEC-070-10).
     execFileSync.mockImplementation((cmd) => {
-      if (cmd === 'pkill') throw notRunning;
+      if (cmd === 's6-svc') throw noS6;
     });
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const unit = control();
@@ -345,15 +386,11 @@ describe('createUnitControl with the privileged helper', () => {
     expect(unit.restartPending()).toBe(true);
   });
 
-  it('leaves nothing pending when the signal delivers the reload (s6)', async () => {
+  it('leaves nothing pending when s6 delivers the reload', async () => {
     host({ running: true });
     const unit = control();
     await unit.reload();
-    expect(execFileSync).toHaveBeenCalledWith(
-      'pkill',
-      ['-HUP', '-x', 'dnsmasq'],
-      expect.any(Object),
-    );
+    expect(execFileSync).toHaveBeenCalledWith(...s6svc('-h', 'dnsmasq'));
     expect(unit.restartPending()).toBe(false);
   });
 });

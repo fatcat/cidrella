@@ -10,13 +10,18 @@ Documentation=https://github.com/fatcat/cidrella
 
 [Service]
 Type=simple
-User=cidrella
-Group=cidrella
+# Its own account, outside group cidrella (SEC-070-10): it parses packets
+# from the network. Its directory is the web app's, group cidrella-radvd, setgid
+# (scripts/lib/data-dir.sh prepare_daemon_access), and the web app's account
+# is in that group: UMask 0007 leaves what either makes readable and
+# writable to the other.
+User=cidrella-radvd
+Group=cidrella-radvd
 ExecStart=/usr/sbin/radvd --nodaemon --logmethod=stderr_clean --config=/var/lib/cidrella/radvd/radvd.conf --pidfile=/var/lib/cidrella/radvd/radvd.pid
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=3
-UMask=0027
+UMask=0007
 
 # Capabilities required:
 #   CAP_NET_RAW - the ICMPv6 socket the advertisements go out on
@@ -28,8 +33,8 @@ CapabilityBoundingSet=CAP_NET_RAW
 # Same sandbox as cidrella-kea@.service.
 ProtectSystem=strict
 ReadWritePaths=/var/lib/cidrella/radvd
-# Group cidrella may reach the privileged helper's socket; this daemon has
-# no business there, and parses packets from the network (SEC-070-10).
+# Its own account keeps it out of group cidrella, which may reach the
+# privileged helper's socket (SEC-070-10); hidden here as well.
 InaccessiblePaths=-/run/cidrella-helper
 ProtectHome=true
 PrivateTmp=true

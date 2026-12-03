@@ -123,8 +123,13 @@ describe('PowerDNS backend golden output', () => {
   it('01 prepares the daemons: directories, database, pdns.conf', async () => {
     backend.prepare();
     const authDb = path.join(PDNS_DIR, 'auth', 'pdns.sqlite3');
-    // Owner only: the database holds every local zone.
-    expect(fs.statSync(authDb).mode & 0o777).toBe(0o600);
+    // The database holds every local zone: the web app and Authoritative's
+    // own account (cidrella-pdns, through its group, SEC-070-10), no one else.
+    expect(fs.statSync(authDb).mode & 0o777).toBe(0o660);
+    expect(fs.statSync(path.join(PDNS_DIR, 'auth', 'pdns.conf')).mode & 0o777).toBe(0o640);
+    for (const dir of ['', 'auth', 'recursor', 'run']) {
+      expect(fs.statSync(path.join(PDNS_DIR, dir)).mode & 0o070).toBe(0o070);
+    }
     await expect(snapshot()).toMatchFileSnapshot(golden('01-prepare'));
   });
 

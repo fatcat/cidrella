@@ -143,6 +143,7 @@ outgoing:
     - "::/0"
 recursor:
   socket_dir: "<DATA_DIR>/pdns/run"
+  socket_mode: "660"
   security_poll_suffix: ""
   serve_rfc1918: false
   forward_zones_recurse: []
