@@ -106,6 +106,13 @@ members that keep serving DNS and DHCP from a synced copy.
   credential could tell the controller another instance had taken over, and it stopped. Now it
   asks the instance named, and stays the controller unless that one answers as the controller
   at the newer epoch.
+- **A member cannot take over a live controller by saying so.** A listed instance answers for
+  itself, so a compromised member could confirm its own takeover, stop the controller and pull
+  the other members after it. Now a running controller steps down only for the member it
+  handed over to. Any other claim leaves it the controller, marked contested on the Instances
+  page, until an admin there steps it down or removes the claimant. Members leave a controller
+  that still answers only for the member it named, and follow anyone else only after it has
+  been silent for 10 minutes, going back once it answers and contests nobody they followed.
 - **A box joining a controller proves its sync identity.** A join token could be used to take
   over another member's place in the list. Now the joining box proves it holds its identity's
   key, and a join that would replace a listed instance is refused.

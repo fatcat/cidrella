@@ -18,6 +18,7 @@ import { joinController, JoinError, memberSyncStatus } from '../sync/member.js';
 import {
   backupsOff,
   cancelHandover,
+  dismissContest,
   divergenceReportPath,
   ensurePreDemotionSnapshot,
   promoteRefusal,
@@ -26,9 +27,10 @@ import {
   promotionRestart,
   promotionView,
   startHandover,
+  stepDown,
 } from '../services/controller-promotion.js';
 import { clearHandover, dhcpState, dhcpStateChanged } from '../sync/dhcp-active.js';
-import { takeoverNotice } from '../sync/promotion-state.js';
+import { contestedState, takeoverNotice } from '../sync/promotion-state.js';
 import {
   DhcpMoveError,
   dhcpRole,
@@ -41,6 +43,7 @@ import {
   createJoinToken,
   dnsInstances,
   listInstances,
+  memberByInstanceId,
   ownInstanceId,
   ownInstanceName,
   removeMember,
@@ -167,6 +170,48 @@ router.get('/', async (req, res) => {
     })),
   });
 });
+
+/**
+ * Take the member in row `id` off the list: it is sent no more changes, and
+ * nothing it says counts. Recorded here, a refusal included. Returns
+ * `{ status, body, row }`.
+ */
+function removeInstance(db, id) {
+  const row = Number.isInteger(id)
+    ? db.prepare('SELECT name, instance_id, address FROM sync_instances WHERE id = ?').get(id)
+    : null;
+  // Its leases are the leases: taking it off the list would leave DHCP to nobody.
+  if (row && row.instance_id === dhcpState(db).active) {
+    recordAudit({
+      action: 'instance_remove_refused',
+      entityType: 'instance',
+      entityId: id,
+      details: { name: row.name, instance_id: row.instance_id, code: 'dhcp_active' },
+    });
+    return {
+      status: 409,
+      body: {
+        error: `${row.name} serves DHCP. Move DHCP to another instance first, then remove it.`,
+        code: 'dhcp_active',
+      },
+    };
+  }
+  if (!row || !removeMember(db, id)) return { status: 404, body: { error: 'No such member.' } };
+  // It owed its last leases: nobody will send them now, so the new one starts.
+  if (row.instance_id === dhcpState(db).handoverFrom) {
+    clearHandover(db);
+    dhcpStateChanged(db);
+  }
+  // Its address leaves the DNS servers DHCP hands out.
+  queueRegen('regenerate_dhcp');
+  recordAudit({
+    action: 'instance_removed',
+    entityType: 'instance',
+    entityId: id,
+    details: { name: row.name, instance_id: row.instance_id, address: row.address },
+  });
+  return { status: 204, row };
+}
 
 // POST /api/instances/join-token: a token a new box joins with.
 router.post('/join-token', controllerOnly, (req, res) => {
@@ -322,6 +367,54 @@ router.get('/divergence-report', (req, res) => {
   res.download(file, 'cidrella-divergence-report.json');
 });
 
+// POST /api/instances/contested/step-down { confirm: true }: accept the
+// takeover another instance claims (SEC-070-08). This box becomes a member
+// that follows nobody, as a replaced controller does, and restarts.
+router.post('/contested/step-down', controllerOnly, async (req, res) => {
+  if (req.body?.confirm !== true) {
+    return res.status(400).json({
+      error: 'Confirm that this instance should stop being the controller.',
+      code: 'confirm_required',
+    });
+  }
+  try {
+    // Recorded by stepDown and fenceSelf.
+    await stepDown(getDb());
+    res.json({ restarting: true });
+  } catch (err) {
+    sendPromotionError(res, err);
+  }
+});
+
+// POST /api/instances/contested/remove { confirm: true }: reject the takeover
+// another instance claims, by taking that instance off the list.
+router.post('/contested/remove', controllerOnly, (req, res) => {
+  if (req.body?.confirm !== true) {
+    return res.status(400).json({
+      error: 'Confirm that the instance should be removed.',
+      code: 'confirm_required',
+    });
+  }
+  const db = getDb();
+  const held = contestedState(db);
+  const row = held && memberByInstanceId(db, held.by_instance_id);
+  if (!row) {
+    // Already off the list: the claim counts for nothing.
+    if (held) dismissContest(db, { instance_id: held.by_instance_id });
+    return res
+      .status(held ? 200 : 409)
+      .json(
+        held
+          ? { contested: null }
+          : { error: 'No other instance claims the controller.', code: 'not_contested' },
+      );
+  }
+  const outcome = removeInstance(db, row.id);
+  if (!outcome.row) return res.status(outcome.status).json(outcome.body);
+  dismissContest(db, outcome.row);
+  res.json({ contested: null });
+});
+
 // POST /api/instances/:id/promote: hand the controller over to this member.
 router.post('/:id/promote', (req, res) => {
   try {
@@ -335,40 +428,10 @@ router.post('/:id/promote', (req, res) => {
 // DELETE /api/instances/:id: stop sending a member changes.
 router.delete('/:id', controllerOnly, (req, res) => {
   const db = getDb();
-  const id = Number(req.params.id);
-  const row = Number.isInteger(id)
-    ? db.prepare('SELECT name, instance_id, address FROM sync_instances WHERE id = ?').get(id)
-    : null;
-  // Its leases are the leases: taking it off the list would leave DHCP to nobody.
-  if (row && row.instance_id === dhcpState(db).active) {
-    recordAudit({
-      action: 'instance_remove_refused',
-      entityType: 'instance',
-      entityId: id,
-      details: { name: row.name, instance_id: row.instance_id, code: 'dhcp_active' },
-    });
-    return res.status(409).json({
-      error: `${row.name} serves DHCP. Move DHCP to another instance first, then remove it.`,
-      code: 'dhcp_active',
-    });
-  }
-  if (!row || !removeMember(db, id)) {
-    return res.status(404).json({ error: 'No such member.' });
-  }
-  // It owed its last leases: nobody will send them now, so the new one starts.
-  if (row.instance_id === dhcpState(db).handoverFrom) {
-    clearHandover(db);
-    dhcpStateChanged(db);
-  }
-  // Its address leaves the DNS servers DHCP hands out.
-  queueRegen('regenerate_dhcp');
-  recordAudit({
-    action: 'instance_removed',
-    entityType: 'instance',
-    entityId: id,
-    details: { name: row.name, instance_id: row.instance_id, address: row.address },
-  });
-  res.status(204).end();
+  const outcome = removeInstance(db, Number(req.params.id));
+  if (outcome.row) dismissContest(db, outcome.row);
+  if (outcome.status === 204) return res.status(204).end();
+  res.status(outcome.status).json(outcome.body);
 });
 
 export default router;

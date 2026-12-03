@@ -23,6 +23,11 @@ const MESSAGES = {
       : 'This CIDRella is now a member. Sign in with an account from its controller.',
   // A member was promoted and restarted as the controller.
   promoted: () => 'This CIDRella is now the controller. Sign in again.',
+  // A controller accepted another instance's takeover and is no longer the controller.
+  stepped_down: (_minutes, name) =>
+    name
+      ? `${name} is the controller now. Sign in again, then rejoin this CIDRella to it.`
+      : 'This CIDRella is no longer the controller. Sign in again.',
 };
 
 /** Why a 401 ended the session: the server's SESSION_ENDED reason, else revoked. */

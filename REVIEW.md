@@ -29,21 +29,17 @@ again unless the maintainer reopens one.
 - **Fix:** Their own accounts, as the DNS proxy has (SEC-070-06), or a peer check in the helper
   through a native `SO_PEERCRED`.
 
-#### SEC-070-08: Lower-severity design items from the 0.7.0 security review
-
-**low**, confirmed.
-
-- `server/src/routes/sync.js:98-103`: unauthenticated `/api/sync/hello` returns the mode and
-  epoch headers (by design for discovery; noted).
-- `server/src/sync/find-controller.js` `confirmsTakeover`: the controller believes what the
-  named instance answers about its own mode and epoch. An instance that is listed and fully in an
-  attacker's hands (it needs an admin's join token) can still answer as controller at a higher
-  epoch and fence the controller. Nothing checks the claimed epoch against the change log's
-  lineage. Raised by the SEC-070-01 re-verification; a redundancy design question more than a bug.
-
 ---
 
 ## Will not fix
+
+#### SEC-070-08-HELLO: `/api/sync/hello` answers its mode and epoch to anyone
+
+Decided 2026-12-03 by the maintainer: kept. A box that holds no credential for the instance it
+asks (a controller that was replaced, a member whose controller took over before it joined)
+still has to learn which instance is the controller, and the mode and epoch are all such a
+caller gets (`server/src/routes/sync.js`, the hello route). Every other answer needs a
+credential or an identity proof.
 
 #### SEC-070-08-HSTS: CIDRella sends `Strict-Transport-Security: max-age=0`
 

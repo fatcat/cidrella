@@ -45,6 +45,7 @@ import { deleteSetting, readSetting, upsertSetting } from '../models/setting.js'
 import { settingValue } from '../models/setting-value.js';
 import {
   followingRefusal,
+  memberByInstanceId,
   mintCredential,
   ownInstanceId,
   ownInstanceName,
@@ -57,6 +58,7 @@ import {
   jsonBody,
   knownEpoch,
   lineageEpoch,
+  CONTESTED,
   STALE_EPOCH,
   UNCONFIRMED_TAKEOVER,
 } from '../sync/controller-call.js';
@@ -78,11 +80,18 @@ import {
 import { controllerOf, writeRefusal } from '../sync/mode.js';
 import { takeOwnOutbox } from '../sync/outbox-intake.js';
 import {
+  contestedAnswer,
+  contestedState,
   fencedState,
+  handedOverTo,
   handoverFreeze,
+  noticeContested,
+  setCancelledHandover,
+  setContested,
   setEpochBase,
   setFenced,
   setHandoverFreeze,
+  setNoticeContested,
   setTakeoverNotice,
   takeoverNotice,
 } from '../sync/promotion-state.js';
@@ -334,6 +343,7 @@ export function fenceSelf(db, { epoch, by = null, toldBy = by }) {
       snapshot: kept.snapshot && path.basename(kept.snapshot),
     });
     setHandoverFreeze(db, null);
+    setContested(db, null);
     writeSyncState(db, 'mode', MEMBER);
     db.prepare("DELETE FROM sync_state WHERE key IN ('controller', 'cursor', 'copy_from')").run();
     ensureSyncTriggers(db, MEMBER);
@@ -352,6 +362,111 @@ export function fenceSelf(db, { epoch, by = null, toldBy = by }) {
   } finally {
     restart('Fenced: another instance is the controller');
   }
+  return true;
+}
+
+/**
+ * A takeover this controller has confirmed with the instance named `by`
+ * (confirmsTakeover): the instance answers that it is the controller at
+ * `epoch`. That proves it says so, not that anyone gave it the role
+ * (SEC-070-08): any listed instance can answer so. The one takeover this box
+ * can know was given is the handover it started itself, to the member it
+ * froze for, or called off after that member may have acted on it
+ * (handedOverTo). For that one it is fenced (fenceSelf). For any other it stays
+ * the controller and is contested: an admin here decides, by stepping down
+ * (stepDown) or removing that instance. Returns 'fenced' or 'contested'.
+ */
+export function takeoverHeard(db, { epoch, by, toldBy = by }) {
+  if (storedMode(db) !== CONTROLLER) return 'fenced';
+  if (handedOverTo(db, by?.instance_id, epoch, syncStatus(db).epoch)) {
+    fenceSelf(db, { epoch, by, toldBy });
+    return 'fenced';
+  }
+  const held = contestedState(db);
+  if (held?.by_instance_id === by?.instance_id && held.epoch >= epoch) return 'contested';
+  db.transaction(() => {
+    setContested(db, {
+      epoch,
+      by_instance_id: by?.instance_id ?? null,
+      by_name: by?.name ?? null,
+      told_by_instance_id: toldBy?.instance_id ?? null,
+      told_by: toldBy?.name ?? null,
+      since: held?.by_instance_id === by?.instance_id ? held.since : new Date().toISOString(),
+    });
+    recordAudit({
+      db,
+      action: 'controller_contested',
+      entityType: 'instance',
+      source: 'sync',
+      details: {
+        by: by?.name ?? null,
+        by_instance_id: by?.instance_id ?? null,
+        told_by: toldBy?.name ?? null,
+        epoch,
+      },
+    });
+  })();
+  console.warn(
+    `[sync] ${by?.name || 'another instance'} says it took over as the controller at epoch ` +
+      `${epoch}. This instance did not hand over to it and stays the controller until an ` +
+      'admin decides.',
+  );
+  return 'contested';
+}
+
+/**
+ * An admin here accepts the takeover this controller contests: the instance
+ * that claimed it is asked once more, and when it still answers as the
+ * controller at that epoch this box is fenced (fenceSelf), which restarts it
+ * as a member. Rejects with a PromotionError.
+ */
+export async function stepDown(db) {
+  const held = storedMode(db) === CONTROLLER ? contestedState(db) : null;
+  if (!held) {
+    throw new PromotionError(409, 'not_contested', 'No other instance claims the controller.');
+  }
+  if (!(await confirmsTakeover(db, held.by_instance_id, held.epoch))) {
+    throw new PromotionError(
+      409,
+      UNCONFIRMED_TAKEOVER,
+      `${held.by_name || 'That instance'} does not answer as the controller at epoch ` +
+        `${held.epoch} now. Nothing was changed.`,
+    );
+  }
+  // The answer took a moment.
+  if (storedMode(db) !== CONTROLLER || contestedState(db)?.by_instance_id !== held.by_instance_id) {
+    throw new PromotionError(409, 'not_contested', 'The claim changed meanwhile. Look again.');
+  }
+  recordAudit({
+    db,
+    action: 'controller_stepped_down',
+    entityType: 'instance',
+    details: { to: held.by_name, to_instance_id: held.by_instance_id, epoch: held.epoch },
+  });
+  const named = (instanceId, name) =>
+    memberByInstanceId(db, instanceId) || { instance_id: instanceId, name };
+  const by = named(held.by_instance_id, held.by_name);
+  const toldBy = held.told_by_instance_id ? named(held.told_by_instance_id, held.told_by) : by;
+  fenceSelf(db, { epoch: held.epoch, by, toldBy });
+}
+
+/**
+ * An admin here rejects the takeover this controller contests, once the
+ * instance that claimed it is off the list: nothing it says counts after
+ * that. Returns whether there was one.
+ */
+export function dismissContest(db, removed) {
+  const held = contestedState(db);
+  if (!held || held.by_instance_id !== removed.instance_id) return false;
+  db.transaction(() => {
+    setContested(db, null);
+    recordAudit({
+      db,
+      action: 'controller_contest_dismissed',
+      entityType: 'instance',
+      details: { by: held.by_name, by_instance_id: held.by_instance_id, epoch: held.epoch },
+    });
+  })();
   return true;
 }
 
@@ -397,7 +512,9 @@ export async function receiveFence(db, member, epoch) {
         },
       };
     }
-    if (storedMode(db) === CONTROLLER) fenceSelf(db, { epoch, by: member });
+    if (takeoverHeard(db, { epoch, by: member }) === 'contested') {
+      return { status: 409, body: contestedAnswer(db) };
+    }
   }
   return { status: 200, body: heardAnswer(db) };
 }
@@ -795,7 +912,8 @@ function adoptBackupSchedule(db, handed) {
 /**
  * Tell the controller this box replaced, if that is still owed. A handover
  * hands it the credential to come back with; a forced promotion tells it it
- * is fenced. Resolves 'none', 'delivered', 'dropped' (nothing left to tell)
+ * is fenced. Resolves 'none', 'delivered', 'dropped' (nothing left to tell),
+ * 'contested' (it is back and an admin there decides, SEC-070-08)
  * or 'pending' (it did not answer: tried again later). Never rejects.
  */
 export async function deliverTakeoverNotice(db) {
@@ -835,10 +953,22 @@ export async function deliverTakeoverNotice(db) {
   if (response.status === 409 && answer.code === STALE_EPOCH) {
     return drop('it runs at a newer epoch than this controller');
   }
+  // It did not hand over to this box, so it stays the controller until an
+  // admin there decides (SEC-070-08). Asked again until it has.
+  if (response.status === 409 && answer.code === CONTESTED) {
+    if (!noticeContested(db)) {
+      setNoticeContested(db, { to_name: notice.to.name, since: new Date().toISOString() });
+      console.warn(
+        `[sync] ${notice.to.name} is back and contests this takeover: an admin there decides`,
+      );
+    }
+    return 'contested';
+  }
   // A handover it had cancelled, or one it no longer knows of: it fenced itself.
   const heard = response.status === 200 || (response.status === 409 && answer.code === FENCED);
   if (!heard) return 'pending';
   setTakeoverNotice(db, null);
+  setNoticeContested(db, null);
   if (answer.dhcp_switched_off === true) keepDhcpOff(db, notice.to);
   const handedOver = notice.kind === HANDOVER && response.status === 200 && !answer.fenced;
   const backups = handedOver ? adoptBackupSchedule(db, answer.backup) : null;
@@ -867,7 +997,7 @@ export function startTakeoverNotices(db) {
   let stopped = false;
   const round = async () => {
     const outcome = await deliverTakeoverNotice(db);
-    if (stopped || outcome !== 'pending') return;
+    if (stopped || (outcome !== 'pending' && outcome !== 'contested')) return;
     timer = setTimeout(round, NOTICE_RETRY_MS);
     timer.unref?.();
   };
@@ -994,6 +1124,11 @@ export function cancelHandover(db) {
     deleteSetting(db, 'controller_handover_to');
     deleteSetting(db, 'controller_handover_since');
     setHandoverFreeze(db, null);
+    // The member may have taken over already, at the next epoch.
+    setCancelledHandover(db, {
+      to_instance_id: freeze.to_instance_id,
+      epoch: syncStatus(db).epoch + 1,
+    });
     recordAudit({
       db,
       action: 'controller_handover_cancelled',
@@ -1076,6 +1211,7 @@ export function receiveHandoverDone(db, member, { epoch, base, credential }) {
     upsertSetting(db, 'backup_schedule', 'off');
     upsertSetting(db, 'dhcp_enabled', 'false');
     setHandoverFreeze(db, null);
+    setContested(db, null);
     writeSyncState(db, 'mode', MEMBER);
     // A member's audit row waits in its outbox for the new controller: written
     // here it would be one more change the new controller never saw.
@@ -1147,8 +1283,17 @@ export function promotionView(db) {
       };
     }
   }
+  const contested = storedMode(db) === CONTROLLER ? contestedState(db) : null;
   return {
     handover,
+    contested: contested && {
+      by_instance_id: contested.by_instance_id,
+      by_name: contested.by_name,
+      told_by: contested.told_by ?? null,
+      epoch: contested.epoch,
+      since: contested.since,
+    },
+    notice_contested: storedMode(db) === CONTROLLER ? noticeContested(db) : null,
     fenced: fenced && {
       by_name: fenced.by_name ?? null,
       // The instance whose request said so: `by_name` is only what it named.

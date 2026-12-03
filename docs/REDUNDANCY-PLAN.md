@@ -211,12 +211,22 @@ deciding setting written last, recovery at boot.
   taking writes and stops DHCP, but only once the instance named as having taken over answers
   `hello`, over a connection pinned to its certificate, as the controller at that epoch or a
   newer one (`confirmsTakeover` in `sync/find-controller.js`). A credential says who is
-  calling, not that anyone took over. Members follow the highest epoch presented under a pinned
-  certificate, found by trying the addresses in `sync_instances`.
+  calling, not that anyone took over, and a listed instance can answer `hello` however it
+  likes, so even a confirmed claim fences a live controller only when it comes from the member
+  that controller handed over to (`handedOverTo` in `sync/promotion-state.js`, which also
+  covers a handover cancelled as the target took over). Any other claim leaves it the
+  controller, still taking changes, and **contested** (`contestedState`): an admin there steps
+  it down or removes the claimant (SEC-070-08). Members leave a controller that still answers
+  only for the member its copy names in `controller_handover_to`, or the one a frozen
+  controller names in its `hello`. When their controller has not answered for 10 minutes they
+  follow the highest epoch presented under a pinned certificate, found by trying the addresses
+  in `sync_instances`, and check back on the one they left (`checkBack`): once it answers as
+  the controller and contests nobody they followed, they go back to it with a full copy.
 - **Returning old controller**: fences itself, saves its database as a pre-demotion snapshot
   with a report of changes no member had received, then syncs from the new controller. No
   merge.
-- **Not closable without a witness**: an old controller cut off from the members but still
+- **Not closable without a witness**: a forced promotion while the old controller is merely
+  cut off waits for an admin on that controller to accept it. An old controller cut off from the members but still
   reachable by clients after a forced promotion (two controllers, possibly two DHCP servers),
   and a handover where the target stops answering after the point of no return. The UI states
   both in plain words where the choice is made.

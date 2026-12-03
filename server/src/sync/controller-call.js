@@ -40,6 +40,9 @@ export const NOT_CONTROLLER = 'not_controller';
 export const STALE_EPOCH = 'stale_epoch';
 // A controller was told of a takeover that the named instance does not confirm.
 export const UNCONFIRMED_TAKEOVER = 'unconfirmed_takeover';
+// A controller was told of a takeover it did not hand over, and stays the
+// controller until an admin decides (SEC-070-08).
+export { CONTESTED_CODE as CONTESTED } from './promotion-state.js';
 
 // No estate gets this far above an epoch in one step: each promotion adds one.
 // A request that names more is refused, never stored.
@@ -76,7 +79,7 @@ export function jsonBody(response) {
  * One request to the instance at `peer` ({ address, port, fingerprint }),
  * with this box's epoch. The rest is syncRequest's (utils/sync-client.js).
  */
-export function callInstance(db, peer, { headers = {}, ...request }) {
+export function callInstance(db, peer, { headers = {}, asOf = null, ...request }) {
   return syncRequest({
     address: peer.address,
     port: peer.port,
@@ -84,8 +87,12 @@ export function callInstance(db, peer, { headers = {}, ...request }) {
     ...request,
     headers: {
       ...headers,
-      [EPOCH_HEADER]: String(knownEpoch(db)),
-      [CONTROLLER_HEADER]: controllerOf(db)?.instance_id || readSyncState(db, 'instance_id') || '',
+      // `asOf` ({ epoch, controller }) names an earlier controller and its
+      // epoch instead: a member checking back on the controller it left
+      // claims no takeover to it (sync/find-controller.js checkBack).
+      [EPOCH_HEADER]: String(asOf?.epoch ?? knownEpoch(db)),
+      [CONTROLLER_HEADER]:
+        asOf?.controller || controllerOf(db)?.instance_id || readSyncState(db, 'instance_id') || '',
     },
   });
 }

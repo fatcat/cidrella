@@ -26,7 +26,7 @@ import {
 } from './identity-proof.js';
 import { CONTROLLER, storedMode, syncStatus } from './log.js';
 import { controllerOf, isFenced, isMember } from './mode.js';
-import { handoverFreeze } from './promotion-state.js';
+import { contestedAnswer, handoverFreeze } from './promotion-state.js';
 import { confirmsTakeover } from './find-controller.js';
 
 // How long a controller frozen for a handover waits for the member it named
@@ -162,7 +162,9 @@ export function epochOfRequest(req) {
  * instance, over a connection pinned to its certificate, and steps down only
  * when it answers that it is the controller at that epoch or a newer one
  * (confirmsTakeover, sync/find-controller.js). Until then the request is
- * refused and this box stays the controller.
+ * refused and this box stays the controller. Even then it steps down only for
+ * the member it handed over to: any other takeover leaves it the controller,
+ * contested, until an admin decides (`fence` returns 'contested'; SEC-070-08).
  *
  * Two requests are not acted on. One naming an epoch no promotion could have
  * reached is refused. And while this controller is frozen for a handover, a
@@ -207,8 +209,12 @@ export function epochGate(fence) {
       });
     }
     const by = memberByInstanceId(db, named);
-    // The answer took a moment: another request may have settled it.
-    if (storedMode(db) === CONTROLLER) fence(db, { epoch: theirs, by, toldBy: req.member });
+    // The answer took a moment: another request may have settled it. A
+    // takeover this box did not hand over leaves it the controller, contested.
+    if (storedMode(db) === CONTROLLER) {
+      const outcome = fence(db, { epoch: theirs, by, toldBy: req.member });
+      if (outcome === 'contested') return res.status(409).json(contestedAnswer(db));
+    }
     res.status(409).json({
       error:
         `${by?.name || 'Another instance'} is the controller at a newer epoch: ` +

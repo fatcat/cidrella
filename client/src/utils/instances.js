@@ -21,6 +21,7 @@ export function singleBox() {
     fenced: false,
     fenced_by: null,
     handover_to: null,
+    contested_by: null,
   };
 }
 
@@ -77,6 +78,15 @@ export function instanceChip(instance) {
       tone: 'err',
       state: 'Replaced',
       title: `${label}. This instance takes no changes.\nRejoin it as a member under Settings > System > Instances.`,
+    };
+  }
+  if (instance.mode !== 'member' && instance.contested_by) {
+    const label = `Contested by ${instance.contested_by}`;
+    return {
+      label,
+      tone: 'warn',
+      state: 'Contested',
+      title: `${instance.contested_by} says it took over as the controller. This instance did not hand over to it and is still the controller.\nDecide under Settings > System > Instances.`,
     };
   }
   if (instance.mode !== 'member' && instance.handover_to) {
@@ -252,6 +262,31 @@ export function fencedText(fenced) {
   const toldBy =
     fenced?.told_by && fenced.told_by !== fenced.by_name ? ` ${fenced.told_by} reported it.` : '';
   return `${who} replaced this instance as the controller. ${since}, and its data is out of date.${toldBy}`;
+}
+
+/**
+ * The takeover a controller contests, from `promotion.contested` of GET
+ * /api/instances: who says it took over, at which epoch, and since when.
+ */
+export function contestedText(contested) {
+  const who = contested?.by_name || 'Another instance';
+  const when = formatDateTime(contested?.since);
+  const since = when === EMPTY_CELL ? '' : ` (first said ${when})`;
+  const toldBy =
+    contested?.told_by && contested.told_by !== contested.by_name
+      ? ` ${contested.told_by} reported it.`
+      : '';
+  return `${who} says it took over as the controller at epoch ${contested?.epoch ?? '?'}${since}. This instance did not hand over to it and is still the controller.${toldBy}`;
+}
+
+/**
+ * On a controller that took over without a handover, from
+ * `promotion.notice_contested`: the controller it replaced is back and
+ * contests it.
+ */
+export function noticeContestedText(notice) {
+  const who = notice?.to_name || 'The controller this instance replaced';
+  return `${who} is back and has not accepted this takeover. An administrator on ${notice?.to_name || 'it'} decides: it steps down, or it removes this instance.`;
 }
 
 /**

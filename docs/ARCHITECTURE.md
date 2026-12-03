@@ -887,8 +887,20 @@ already hold on a single box.
     neither. While frozen it waits five minutes for that call before a higher
     epoch from anyone else fences it. `POST /api/instances/promote/cancel`
     unfreezes; it cannot know whether the member already took over.
-  - *Fencing*: a controller that hears a higher epoch from an instance on its
-    list saves its database (`snapshots/pre-demotion/`, timestamped, newest
+  - *Contested*: a controller that hears a higher epoch from an instance on
+    its list, confirmed by that instance's `hello`, fences itself only when
+    the instance is the member it handed over to (`handedOverTo` in
+    `sync/promotion-state.js`: the freeze target, or the target of a handover
+    it cancelled, at exactly the next epoch). Any other claim leaves it the
+    controller, writable, and contested (`contestedState`, audited
+    `controller_contested`, answered 409 `contested`, shown on the Instances
+    page and the header chip). An admin there decides:
+    `POST /api/instances/contested/step-down` re-checks the claim and fences,
+    `POST /api/instances/contested/remove` removes the claimant by the same
+    rule as `DELETE /api/instances/:id` (`removeInstance`). The claimant keeps
+    its takeover notice pending and shows `notice_contested` (SEC-070-08).
+  - *Fencing*: a controller that fences (a handover, or an admin stepping it
+    down) saves its database (`snapshots/pre-demotion/`, timestamped, newest
     three kept), writes a divergence report (`sync/divergence-report-*.json`,
     every change above the lower of the cursors of the instance named as the
     new controller and the one that said so), and becomes **a member with no
@@ -899,9 +911,16 @@ already hold on a single box.
     controller or not, to a controller with a join token, like a first-run
     join, after saving a copy of its database.
   - *Members find the controller* by asking every instance on their list
-    `GET /api/sync/hello` and following the highest epoch, when the one they
-    follow says it is fenced, is not a controller, answers a lower epoch, or
-    has not answered three rounds.
+    `GET /api/sync/hello`. While the one they follow answers as the
+    controller, they follow only the member it named for a handover (in
+    their copy, `controller_handover_to`, or its own answer, `handover_to`).
+    When it says it is fenced or a member, they follow the highest epoch.
+    When it has not answered for `UNPROVEN_FOLLOW_AFTER_MS` (10 minutes,
+    `controller_silent_since`), they follow the highest epoch too, mark it
+    `followed_unproven`, and each round ask the one they left (`checkBack`,
+    as of the epoch they left it at): fenced clears the mark, contested by the
+    one followed now means stay, and a controller contesting nobody they
+    followed takes them back, from a full copy.
   - *A cursor means something only in the log it came from.* A member says
     whose log its copy is from (`copy_from`) and at what epoch. The controller
     carries it on from its cursor when that is its own log at its own epoch,

@@ -69,6 +69,8 @@ function readInstance(raw) {
     fenced: raw.fenced === true,
     fenced_by: raw.fenced_by || null,
     handover_to: raw.handover_to || null,
+    // An instance that says it took over without a handover (SEC-070-08).
+    contested_by: raw.contested_by || null,
   };
 }
 

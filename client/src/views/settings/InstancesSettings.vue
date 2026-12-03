@@ -61,6 +61,19 @@
         @took-back="onPromoted"
       />
 
+      <ContestedPanel
+        v-if="contested && !awaiting"
+        :contested="contested"
+        :self-name="selfName"
+        @removed="onContestRemoved"
+        @stepped-down="onSteppedDown"
+      />
+
+      <p v-if="noticeContested" class="status-line" data-track="instances-notice-contested">
+        <StatusDot kind="warn" label="Not accepted" />
+        <span>{{ noticeContestedText(noticeContested) }}</span>
+      </p>
+
       <p v-if="isController && !fenced" class="field-help intro">
         This instance is the controller: it owns the data, and changes are made here. A member holds
         a read-only copy, kept in sync, and keeps serving DNS when the controller is away.
@@ -458,6 +471,7 @@ import Message from '../../ui/Message.js';
 import ConfirmDialog from '../../components/ConfirmDialog.vue';
 import EmptyState from '../../components/EmptyState.vue';
 import StatusDot from '../../components/StatusDot.vue';
+import ContestedPanel from '../../components/instances/ContestedPanel.vue';
 import FencedPanel from '../../components/instances/FencedPanel.vue';
 import RejoinForm from '../../components/instances/RejoinForm.vue';
 import api from '../../api/client.js';
@@ -477,6 +491,7 @@ import {
   handoverText,
   handoverWaited,
   lastSyncText,
+  noticeContestedText,
   promotionText,
   restartingText,
   syncState,
@@ -498,6 +513,10 @@ const isController = computed(() => state.value?.mode === 'controller');
 // no handover, not replaced, and none of the controls.
 const promotion = computed(() => state.value?.promotion || null);
 const promoHandover = computed(() => promotion.value?.handover || null);
+// Another instance says it took over, and this controller did not hand over
+// to it (SEC-070-08); or this one took over and the old controller says so.
+const contested = computed(() => (isController.value && promotion.value?.contested) || null);
+const noticeContested = computed(() => promotion.value?.notice_contested || null);
 const fenced = computed(() => {
   if (promotion.value?.fenced) return promotion.value.fenced;
   // The list could not be read, but the features say it.
@@ -753,6 +772,22 @@ async function promoteSelf() {
 // role back) and is restarting as the controller.
 function onPromoted() {
   awaiting.value = { mode: 'controller', reason: 'promoted', name: null };
+}
+
+// This controller stepped down for the instance that says it took over, and
+// is restarting as a replaced controller.
+function onSteppedDown(name) {
+  awaiting.value = { mode: 'member', reason: 'stepped_down', name };
+}
+
+// The instance that said it took over is off the list.
+async function onContestRemoved() {
+  toast.add({
+    severity: 'success',
+    summary: 'Removed. This instance stays the controller',
+    life: 4000,
+  });
+  await Promise.all([load(), features.reload()]);
 }
 
 // This instance joined a controller (a replaced controller, or a member that

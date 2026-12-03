@@ -50,7 +50,7 @@ import {
 } from './controller-call.js';
 import { CREDENTIAL_FILE, readCredential, syncDirOf } from './credential.js';
 import { dhcpStateChanged } from './dhcp-active.js';
-import { findController } from './find-controller.js';
+import { checkBack, findController } from './find-controller.js';
 import { syncFingerprint } from './identity.js';
 import { callProof, JOIN_PURPOSE } from './identity-proof.js';
 import {
@@ -63,7 +63,7 @@ import {
   writeSyncState,
 } from './log.js';
 import { controllerOf } from './mode.js';
-import { fencedState, setFenced } from './promotion-state.js';
+import { fencedState, noteControllerSilent, setFenced } from './promotion-state.js';
 import { restartSoon } from './restart.js';
 import { flushSeen } from './remote-sink.js';
 import {
@@ -511,7 +511,10 @@ const LOST_CONTROLLER = new Set([FENCED, NOT_CONTROLLER, STALE_EPOCH, 'unknown_m
  */
 export async function followNewController(db) {
   const before = controllerOf(db);
-  const found = await findController(db);
+  // Back to the controller this member left while it did not answer, when it
+  // turns out never to have been replaced (SEC-070-08).
+  const back = await checkBack(db);
+  const found = back || (await findController(db));
   if (!found) return null;
   recordAudit({
     db,
@@ -523,6 +526,7 @@ export async function followNewController(db) {
       to: found.name,
       to_instance_id: found.instance_id,
       epoch: found.epoch,
+      ...(back ? { returned: true } : {}),
     },
   });
   return found;
@@ -577,6 +581,7 @@ export function startMemberSync(db, { onCurrent = null } = {}) {
         if (stopped) break;
         const syncedAt = new Date().toISOString();
         writeSyncState(db, LAST_SYNC, syncedAt);
+        noteControllerSilent(db, false);
         status = { state: 'current', last_sync_at: syncedAt, last_error: null };
         retryMs = RETRY_MIN_MS;
         failures = 0;

@@ -36,6 +36,15 @@ vi.mock('../../../src/components/instances/FencedPanel.vue', () => ({
       '<section class="fenced-stub" :data-by="fenced.by_name" :data-report="String(fenced.report)" :data-self="selfName"><button class="rejoined" @click="$emit(\'rejoined\', \'ns2\')">rejoin</button><button class="took-back" @click="$emit(\'took-back\')">take back</button></section>',
   },
 }));
+// The contested panel has its own test; here it only reports its outcome.
+vi.mock('../../../src/components/instances/ContestedPanel.vue', () => ({
+  default: {
+    props: ['contested', 'selfName'],
+    emits: ['removed', 'stepped-down'],
+    template:
+      '<section class="contested-stub" :data-by="contested.by_name" :data-self="selfName"><button class="removed" @click="$emit(\'removed\')">remove</button><button class="stepped" @click="$emit(\'stepped-down\', contested.by_name)">step down</button></section>',
+  },
+}));
 // The rejoin form is tested through that panel; here it only reports a rejoin.
 vi.mock('../../../src/components/instances/RejoinForm.vue', () => ({
   default: {
@@ -1332,6 +1341,57 @@ describe('without the admin role', () => {
     expect(api.get).not.toHaveBeenCalled();
     expect(w.text()).toContain('Only an administrator can see the instances.');
     expect(w.find('[data-track="instances-add-member"]').exists()).toBe(false);
+    w.unmount();
+  });
+});
+
+describe('a controller another instance says it replaced (SEC-070-08)', () => {
+  const CONTESTED = withPromotion(CONTROLLER, {
+    contested: { by_instance_id: 'id-2', by_name: 'ns2', epoch: 2, since: null },
+  });
+
+  it('shows the contested panel and keeps the controller actions', async () => {
+    const w = await mountPage(CONTESTED);
+    expect(w.find('.contested-stub').attributes('data-by')).toBe('ns2');
+    expect(w.find('.contested-stub').attributes('data-self')).toBe('ns1');
+    // Still the controller: its own actions stay.
+    expect(w.find('[data-track="instances-add-member"]').exists()).toBe(true);
+    w.unmount();
+  });
+
+  it('reads the list again after a removal', async () => {
+    const w = await mountPage(CONTESTED);
+    const before = listReads();
+    await w.find('.contested-stub .removed').trigger('click');
+    await flushPromises();
+    expect(listReads()).toBe(before + 1);
+    w.unmount();
+  });
+
+  it('after stepping down says it is restarting, then goes to sign-in', async () => {
+    timers();
+    let answer = { mode: 'controller' };
+    serve(CONTESTED, () => ({ data: { instance: answer } }));
+    const w = mount(InstancesSettings);
+    await flushPromises();
+    await w.find('.contested-stub .stepped').trigger('click');
+    expect(w.find('.contested-stub').exists()).toBe(false);
+    expect(w.find('[data-track="instances-restarting"]').text()).toContain(
+      'Restarting as a member of ns2.',
+    );
+    answer = { mode: 'member', fenced: true, controller_name: null };
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(signInAgain).toHaveBeenCalledWith('stepped_down', 'ns2');
+    w.unmount();
+  });
+
+  it('says on the instance that took over that the old controller has not accepted it', async () => {
+    const w = await mountPage(
+      withPromotion(CONTROLLER, { notice_contested: { to_name: 'ns0', since: null } }),
+    );
+    expect(w.find('[data-track="instances-notice-contested"]').text()).toContain(
+      'ns0 is back and has not accepted this takeover.',
+    );
     w.unmount();
   });
 });

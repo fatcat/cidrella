@@ -26,9 +26,13 @@ import { TOTP_STEP_USED } from '../auth/totp-step.js';
 import { JOIN_PURPOSE, provenCall } from '../sync/identity-proof.js';
 import { syncHead, syncStatus } from '../sync/log.js';
 import { instanceMode, isFenced, isMember } from '../sync/mode.js';
-import { epochBase } from '../sync/promotion-state.js';
+import { contestedState, epochBase, handoverFreeze } from '../sync/promotion-state.js';
 import { EPOCH_HEADER, MODE_HEADER, SERVICES_HEADER } from '../sync/controller-call.js';
-import { fenceSelf, receiveFence, receiveHandoverDone } from '../services/controller-promotion.js';
+import {
+  receiveFence,
+  receiveHandoverDone,
+  takeoverHeard,
+} from '../services/controller-promotion.js';
 import { takeOutboxRows } from '../sync/outbox-intake.js';
 import { restoreUnderWay } from '../sync/restore.js';
 import {
@@ -121,7 +125,7 @@ export const resetSnapshotBudgets = () => snapshots.reset();
 
 // The fencing rule (sync/require-member.js) is a controller's: a member that
 // hears a higher epoch has nothing to give up.
-const fencing = epochGate(fenceSelf);
+const fencing = epochGate(takeoverHeard);
 const fencingOnController = (req, res, next) => (isMember() ? next() : fencing(req, res, next));
 
 // The fencing rule goes by a credential. A caller known by its sync identity
@@ -151,6 +155,13 @@ function sayMode(req, res, next) {
  * checks one) or proves it is an instance on the list (requireListed). Any
  * other caller is refused, and told the mode and the epoch in headers.
  */
+// What hello says of a contested takeover: the instance and its epoch.
+function contestedOf(db) {
+  if (isMember()) return null;
+  const held = contestedState(db);
+  return held ? { by_instance_id: held.by_instance_id, epoch: held.epoch } : null;
+}
+
 router.get('/hello', sayMode, requireListed, fencingByCredential, (req, res) => {
   const db = getDb();
   const status = syncStatus(db);
@@ -161,6 +172,13 @@ router.get('/hello', sayMode, requireListed, fencingByCredential, (req, res) => 
     mode: isFenced(db) ? 'fenced' : instanceMode(),
     epoch: status.epoch,
     dataset: status.dataset,
+    // A takeover this controller did not hand over and an admin has not
+    // decided on yet (SEC-070-08): a member that followed that instance
+    // stays with it meanwhile (sync/find-controller.js checkBack).
+    contested: contestedOf(db),
+    // The member a frozen controller hands over to: a member that follows
+    // this one may follow that one at once.
+    handover_to: isMember() ? null : (handoverFreeze(db)?.to_instance_id ?? null),
     dhcp: {
       active_instance_id: dhcp.active,
       term: dhcp.term,

@@ -6,6 +6,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   behindText,
+  contestedText,
   dhcpServer,
   dhcpState,
   dnsHandoutLine,
@@ -16,6 +17,7 @@ import {
   handoverWaited,
   instanceChip,
   lastSyncText,
+  noticeContestedText,
   promotionText,
   replacedBy,
   restartingText,
@@ -271,6 +273,31 @@ describe('a change of controller', () => {
     expect(chip).toMatchObject({ label: 'Handing over to ns2', tone: 'warn', state: 'Frozen' });
     expect(chip.title).toBe(
       'ns2 is becoming the controller. No changes can be made until it is done.',
+    );
+  });
+
+  it('the chip says a controller is contested, and by which instance (SEC-070-08)', () => {
+    const chip = instanceChip(controller({ contested_by: 'ns2' }));
+    expect(chip).toMatchObject({ label: 'Contested by ns2', tone: 'warn', state: 'Contested' });
+    expect(chip.title).toBe(
+      'ns2 says it took over as the controller. This instance did not hand over to it and is still the controller.\nDecide under Settings > System > Instances.',
+    );
+    // A replaced controller says that first.
+    expect(instanceChip(controller({ fenced: true, contested_by: 'ns2' })).state).toBe('Replaced');
+  });
+
+  it('says what a contested takeover is and who decides', () => {
+    expect(contestedText({ by_name: 'ns2', epoch: 7, since: null, told_by: 'ns2' })).toBe(
+      'ns2 says it took over as the controller at epoch 7. This instance did not hand over to it and is still the controller.',
+    );
+    expect(contestedText({ by_name: 'ns2', epoch: 7, since: null, told_by: 'ns3' })).toMatch(
+      / ns3 reported it\.$/,
+    );
+    expect(contestedText({ by_name: 'ns2', epoch: 7, since: '2026-11-21T11:00:00Z' })).toMatch(
+      /at epoch 7 \(first said .+\)\./,
+    );
+    expect(noticeContestedText({ to_name: 'ns1', since: null })).toBe(
+      'ns1 is back and has not accepted this takeover. An administrator on ns1 decides: it steps down, or it removes this instance.',
     );
   });
 

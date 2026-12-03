@@ -13,6 +13,24 @@
  *                    the new one or takes the role back.
  *   handover         this controller is handing over to a member and takes
  *                    no changes meanwhile: { to_instance_id, to_name, since }.
+ *   handover_cancelled  the handover this controller called off last:
+ *                    { to_instance_id, epoch }, `epoch` the one that member
+ *                    would have taken. That member may have acted on it
+ *                    already, so its takeover at that epoch still counts as
+ *                    given (sync/require-member.js, SEC-070-08).
+ *   contested        this box is the controller and an instance on its list
+ *                    says it took over without being handed the role:
+ *                    { epoch, by_instance_id, by_name, told_by_instance_id,
+ *                    told_by, since }. The box stays the controller until an
+ *                    admin steps it down or removes that instance (SEC-070-08).
+ *   notice_contested this box took over without a handover and the controller
+ *                    it replaced is back and contests it: { to_name, since }.
+ *   followed_unproven this member follows a controller that took over without
+ *                    a handover, while the one it followed before did not
+ *                    answer: { previous, since }, `previous` that controller's
+ *                    pointer. It checks back on it (sync/find-controller.js).
+ *   controller_silent_since  when the controller this member follows first
+ *                    failed to answer, cleared by the next round that works.
  *   epoch_base       where this controller's log carries on from another:
  *                    { head, from, epoch }. `head` is the head of the change
  *                    log when this box became the controller, `from` the
@@ -39,6 +57,13 @@ import { readSyncState, writeSyncState } from './log.js';
 
 const FENCED = 'fenced';
 const HANDOVER = 'handover';
+const CONTESTED = 'contested';
+const HANDOVER_CANCELLED = 'handover_cancelled';
+// The answer's code (sync/controller-call.js names it CONTESTED too).
+export const CONTESTED_CODE = 'contested';
+const NOTICE_CONTESTED = 'notice_contested';
+const FOLLOWED_UNPROVEN = 'followed_unproven';
+const SILENT_SINCE = 'controller_silent_since';
 const NOTICE_FILE = 'takeover-notice.json';
 const EPOCH_BASE = 'epoch_base';
 
@@ -62,6 +87,55 @@ export const setFenced = (db, value) => store(db, FENCED, value);
 /** The handover this controller is frozen for, or null. */
 export const handoverFreeze = (db) => readJson(db, HANDOVER);
 export const setHandoverFreeze = (db, value) => store(db, HANDOVER, value);
+
+/** The handover this controller called off last, or null. */
+export const cancelledHandover = (db) => readJson(db, HANDOVER_CANCELLED);
+export const setCancelledHandover = (db, value) => store(db, HANDOVER_CANCELLED, value);
+
+/**
+ * Whether this controller gave the role to `instanceId` at `epoch`: it is the
+ * member it froze for, or the one it called a handover off from, at the
+ * epoch that one would have taken (SEC-070-08).
+ */
+export function handedOverTo(db, instanceId, epoch, own) {
+  if (!instanceId) return false;
+  if (handoverFreeze(db)?.to_instance_id === instanceId) return true;
+  const cancelled = cancelledHandover(db);
+  return cancelled?.to_instance_id === instanceId && epoch === cancelled.epoch && own < epoch;
+}
+
+/** The takeover this controller contests, or null. */
+export const contestedState = (db) => readJson(db, CONTESTED);
+export const setContested = (db, value) => store(db, CONTESTED, value);
+
+/** What a controller answers an instance whose takeover it contests. */
+export function contestedAnswer(db) {
+  const held = contestedState(db);
+  return {
+    error:
+      `This controller did not hand over to ${held?.by_name || 'that instance'} and stays the ` +
+      'controller until an admin there decides.',
+    code: CONTESTED_CODE,
+  };
+}
+
+/** The controller this box replaced and that contests it, or null. */
+export const noticeContested = (db) => readJson(db, NOTICE_CONTESTED);
+export const setNoticeContested = (db, value) => store(db, NOTICE_CONTESTED, value);
+
+/** The controller this member left for one that took over unproven, or null. */
+export const followedUnproven = (db) => readJson(db, FOLLOWED_UNPROVEN);
+export const setFollowedUnproven = (db, value) => store(db, FOLLOWED_UNPROVEN, value);
+
+/** When the controller this member follows stopped answering (ms), or null. */
+export function controllerSilentSince(db) {
+  const at = Number(readSyncState(db, SILENT_SINCE));
+  return Number.isSafeInteger(at) && at > 0 ? at : null;
+}
+export function noteControllerSilent(db, silent, now = Date.now()) {
+  if (!silent) return forget(db, SILENT_SINCE);
+  if (controllerSilentSince(db) === null) writeSyncState(db, SILENT_SINCE, String(now));
+}
 
 const noticeFile = (db) => path.join(syncDirOf(db), NOTICE_FILE);
 

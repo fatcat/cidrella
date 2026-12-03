@@ -31,6 +31,7 @@ const {
   hello,
   reboot,
   rowOf,
+  silentLongEnough,
   useEstates,
   write,
 } = await import('../helpers/instance-estate.js');
@@ -38,11 +39,17 @@ const { LATEST_MIGRATION } = await import('../helpers/migrations.js');
 const { CONTROLLER, MEMBER, readSyncState, storedMode, syncStatus, writeSyncState } =
   await import('../../src/sync/log.js');
 const { controllerOf, isFenced } = await import('../../src/sync/mode.js');
-const { fencedState, handoverFreeze, setTakeoverNotice, takeoverNotice } =
-  await import('../../src/sync/promotion-state.js');
+const {
+  contestedState,
+  fencedState,
+  followedUnproven,
+  handoverFreeze,
+  setTakeoverNotice,
+  takeoverNotice,
+} = await import('../../src/sync/promotion-state.js');
 const { followNewController, memberSyncStatus, sendOutbox, startMemberSync, syncOnce } =
   await import('../../src/sync/member.js');
-const { findController } = await import('../../src/sync/find-controller.js');
+const { checkBack, findController } = await import('../../src/sync/find-controller.js');
 const { EPOCH_HEADER } = await import('../../src/sync/controller-call.js');
 const { parseChanges } = await import('../../src/sync/changes.js');
 const { readCredential } = await import('../../src/sync/credential.js');
@@ -82,7 +89,12 @@ describe('a single box, and a controller nobody has replaced', () => {
     expect(readSetting(alone.db, 'dhcp_active_instance')).toBeNull();
     const list = (await api(alone).get('/api/instances')).body;
     expect(list.mode).toBe('controller');
-    expect(list.promotion).toEqual({ handover: null, fenced: null });
+    expect(list.promotion).toEqual({
+      handover: null,
+      contested: null,
+      notice_contested: null,
+      fenced: null,
+    });
     // One box takes its own backups or none: nothing to warn of.
     expect(list.backups_off).toBe(false);
     expect(list.instances).toHaveLength(1);
@@ -132,6 +144,8 @@ describe('a single box, and a controller nobody has replaced', () => {
         mode: 'controller',
         epoch: 1,
         dataset: syncStatus(c.db).dataset,
+        contested: null,
+        handover_to: null,
         dhcp: {
           active_instance_id: c.id,
           term: 0,
@@ -319,9 +333,16 @@ describe('a forced promotion', () => {
 
   it('is found and followed by the other member, with a delta from its own cursor', async () => {
     const cursor = Number(readSyncState(b.db, 'cursor'));
+    // The old controller named nobody, so beta waits for it first: it may
+    // only be restarting (SEC-070-08).
+    expect(await followNewController(b.db)).toBeNull();
+    expect(controllerOf(b.db).instance_id).toBe(c.id);
+    silentLongEnough(b.db);
     const followed = await followNewController(b.db);
     expect(followed).toMatchObject({ instance_id: a.id, name: 'alpha', port: a.port, epoch: 2 });
     expect(controllerOf(b.db)).toMatchObject({ instance_id: a.id, epoch: 2 });
+    // It remembers the controller it left, to check back on.
+    expect(followedUnproven(b.db).previous).toMatchObject({ instance_id: c.id });
     // The dataset, the cursor and the credential are the ones it had.
     expect(Number(readSyncState(b.db, 'cursor'))).toBe(cursor);
     expect(syncStatus(b.db).dataset).toBe(dataset);
@@ -390,12 +411,52 @@ describe('a forced promotion', () => {
       expect(servesDhcpHere(c.db)).toBe(true);
     });
 
-    it('fences itself when a member that follows the new controller says hello', async () => {
+    it('contests the takeover when a member that follows the new controller says hello', async () => {
       // Beta's search asks every instance on its list, the old controller included.
       expect(await findController(b.db)).toBeNull();
       expect(controllerOf(b.db).instance_id).toBe(a.id);
 
+      // It did not hand over to alpha: it stays the controller (SEC-070-08).
+      expect(isFenced(c.db)).toBe(false);
+      expect(storedMode(c.db)).toBe(CONTROLLER);
+      expect(contestedState(c.db)).toMatchObject({
+        epoch: 2,
+        by_instance_id: a.id,
+        by_name: 'alpha',
+        told_by: 'beta',
+      });
+      expect((await api(c).get('/api/instances')).body.promotion.contested).toMatchObject({
+        by_name: 'alpha',
+        epoch: 2,
+      });
+      expect((await api(c).get('/api/features')).body.instance.contested_by).toBe('alpha');
+      // Alpha's notice is answered the same way, and alpha keeps trying.
+      expect(await deliverTakeoverNotice(a.db)).toBe('contested');
+      expect((await api(a).get('/api/instances')).body.promotion.notice_contested).toMatchObject({
+        to_name: 'ctl',
+      });
+      // Beta stays with alpha while an admin on the old controller decides.
+      expect(await checkBack(b.db)).toBeNull();
+      expect(followedUnproven(b.db)).toBeTruthy();
+    });
+
+    it('steps down when an admin there accepts the takeover', async () => {
+      const unconfirmed = await api(c).post('/api/instances/contested/step-down').send({});
+      expect(unconfirmed.status).toBe(400);
+      const stepped = await api(c)
+        .post('/api/instances/contested/step-down')
+        .send({ confirm: true });
+      expect(stepped.status).toBe(200);
+      expect(stepped.body).toEqual({ restarting: true });
+      expect(
+        c.db.prepare("SELECT actor FROM audit_log WHERE action = 'controller_stepped_down'").get(),
+      ).toMatchObject({ actor: 'testadmin' });
+
       expect(isFenced(c.db)).toBe(true);
+      expect(contestedState(c.db)).toBeNull();
+      // Beta hears it accepted, and stops checking back.
+      expect(await checkBack(b.db)).toBeNull();
+      expect(followedUnproven(b.db)).toBeNull();
       expect(storedMode(c.db)).toBe(MEMBER);
       expect(controllerOf(c.db)).toBeNull();
       expect(fencedState(c.db)).toMatchObject({ epoch: 2, by_instance_id: a.id, by_name: 'alpha' });
@@ -891,6 +952,7 @@ describe('a member that was a step ahead of the one that took over', () => {
     // Beta's cursor is a number alpha's log has reached, for other changes.
     expect(Number(readSyncState(b.db, 'cursor'))).toBeLessThanOrEqual(syncStatus(a.db).head);
 
+    silentLongEnough(b.db);
     expect(await followNewController(b.db)).toMatchObject({ instance_id: a.id });
     expect((await changesFor(b, a)).header).toMatchObject({ snapshot: true, epoch: 2 });
     await syncOnce(b.db);
@@ -964,6 +1026,7 @@ describe('a controller that died mid-handover, with the member it named', () => 
     // The named member comes back, never having taken over: it follows.
     await a.listen();
     expect(await takeOverIfNamed(a.db)).toBe(false);
+    silentLongEnough(a.db);
     expect(await followNewController(a.db)).toMatchObject({ instance_id: b.id, epoch: 2 });
     await syncOnce(a.db);
     expect(readSetting(a.db, 'controller_handover_to')).toBeNull();

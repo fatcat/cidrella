@@ -6,7 +6,7 @@ import { countMembers } from '../models/sync-instance.js';
 import { controllerOf, handoverTarget, instanceMode, isFenced, isMember } from '../sync/mode.js';
 import { memberSyncStatus } from '../sync/member.js';
 import { servesDhcpHere } from '../sync/dhcp-active.js';
-import { fencedState } from '../sync/promotion-state.js';
+import { contestedState, fencedState } from '../sync/promotion-state.js';
 import { addressFamily, formatHostPort } from '../utils/address.js';
 
 // GET /api/features: the switches the UI needs before it renders anything.
@@ -42,6 +42,8 @@ router.get('/', (req, res) => {
       // Who took over, when this box knows.
       fenced_by: fencedState(db)?.by_name ?? null,
       handover_to: handoverTarget(db),
+      // An instance that says it took over without a handover (SEC-070-08).
+      contested_by: isMember(db) ? null : (contestedState(db)?.by_name ?? null),
     },
   });
 });

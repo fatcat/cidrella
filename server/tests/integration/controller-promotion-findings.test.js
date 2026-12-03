@@ -28,14 +28,18 @@ const {
   hello,
   join,
   reboot,
+  auditOf,
+  posingAsController,
   rowOf,
+  silentLongEnough,
+  stepDown,
   useEstates,
   write,
 } = await import('../helpers/instance-estate.js');
 const { CONTROLLER, MEMBER, readSyncState, storedMode, syncStatus, writeSyncState } =
   await import('../../src/sync/log.js');
 const { controllerOf, isFenced } = await import('../../src/sync/mode.js');
-const { fencedState, handoverFreeze, setTakeoverNotice, takeoverNotice } =
+const { contestedState, fencedState, handoverFreeze, setTakeoverNotice, takeoverNotice } =
   await import('../../src/sync/promotion-state.js');
 const { followNewController, syncOnce } = await import('../../src/sync/member.js');
 const { findController } = await import('../../src/sync/find-controller.js');
@@ -56,12 +60,6 @@ const { syncRequest } = await import('../../src/utils/sync-client.js');
 useEstates();
 
 const promoteSelf = (one) => api(one).post('/api/instances/promote-self').send({ confirm: true });
-const auditOf = (one, action) => {
-  const row = one.db
-    .prepare('SELECT details FROM audit_log WHERE action = ? ORDER BY id DESC')
-    .get(action);
-  return row ? JSON.parse(row.details) : null;
-};
 const filesIn = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir).sort() : []);
 const snapshotsOf = (one) => filesIn(path.join(one.dir, 'snapshots', 'pre-demotion'));
 const reportsOf = (one) =>
@@ -81,6 +79,7 @@ describe('a second forced promotion (P6-01)', () => {
     });
     expect(storedMode(b.db)).toBe(MEMBER);
     expect(epochOf(b)).toBe(1);
+    silentLongEnough(b.db);
     expect(await followNewController(b.db)).toMatchObject({ instance_id: a.id, epoch: 2 });
 
     // The dead controller's row counts as heard from at the takeover, so the
@@ -108,6 +107,7 @@ describe('a second forced promotion (P6-01)', () => {
     await a.listen();
     expect([epochOf(a), epochOf(b)]).toEqual([2, 2]);
 
+    silentLongEnough(m.db);
     const first = await followNewController(m.db);
     const x = first.instance_id === a.id ? a : b;
     const y = x === a ? b : a;
@@ -123,6 +123,7 @@ describe('a second forced promotion (P6-01)', () => {
     for (let i = 0; i < 12; i++) upsertSetting(y.db, 'subnet_name_template', `y-${i}`);
     // The cursor is a number y's log has reached too, for other changes.
     expect(Number(readSyncState(m.db, 'cursor'))).toBeLessThanOrEqual(syncStatus(y.db).head);
+    silentLongEnough(m.db);
     expect(await followNewController(m.db)).toMatchObject({ instance_id: y.id, epoch: 2 });
     // Same epoch number, another log: the cursor means nothing there.
     expect((await changesFor(m, y)).header).toMatchObject({ snapshot: true, epoch: 2 });
@@ -254,6 +255,7 @@ describe('a member that was behind on DHCP and takes over (P6-03)', () => {
       dhcp_known_from: 'beta-t',
     });
 
+    silentLongEnough(b.db);
     await followNewController(b.db);
     await syncOnce(b.db);
     expect(dhcpState(b.db)).toMatchObject({
@@ -292,18 +294,6 @@ describe('a controller, its members, and a fencing with no controller left (P6-0
       [EPOCH_HEADER]: String(epoch),
       [CONTROLLER_HEADER]: named.id,
     });
-  // `one` answers hello as the controller at `epoch` until the returned undo,
-  // standing for an instance that took over: the controller only steps down
-  // when the instance named confirms it (SEC-070-01).
-  const posingAsController = (one, epoch) => {
-    const was = { mode: readSyncState(one.db, 'mode'), epoch: readSyncState(one.db, 'epoch') };
-    writeSyncState(one.db, 'mode', CONTROLLER);
-    writeSyncState(one.db, 'epoch', String(epoch));
-    return () => {
-      writeSyncState(one.db, 'mode', was.mode);
-      writeSyncState(one.db, 'epoch', was.epoch);
-    };
-  };
   beforeAll(async () => {
     [c, a, b] = await estate('ctl-f', 'alpha-f', 'beta-f');
     // Alpha is further along than beta, by the controller's count.
@@ -406,14 +396,21 @@ describe('a controller, its members, and a fencing with no controller left (P6-0
     // Beta names alpha, which took over at epoch 3 (the refused claims above
     // asked about 2) and says so when asked.
     const undo = posingAsController(a, 3);
-    let fencedBy;
+    let contested;
+    let stepped;
     try {
-      fencedBy = await claim(b, 3, a);
+      contested = await claim(b, 3, a);
+      // It did not hand over to alpha: it stays the controller (SEC-070-08),
+      // still taking changes, until an admin here steps it down.
+      expect(storedMode(c.db)).toBe(CONTROLLER);
+      expect(contestedState(c.db)).toMatchObject({ epoch: 3, by_name: 'alpha-f' });
+      stepped = await stepDown(c);
     } finally {
       undo();
     }
-    expect(fencedBy.status).toBe(409);
-    expect(fencedBy.body.code).toBe('fenced');
+    expect(contested.status).toBe(409);
+    expect(contested.body.code).toBe('contested');
+    expect(stepped.status).toBe(200);
     expect(fencedState(c.db)).toMatchObject({
       epoch: 3,
       by_name: 'alpha-f',
@@ -479,6 +476,10 @@ describe('a controller, its members, and a fencing with no controller left (P6-0
     await x.unplug();
     await promoteSelf(y).expect(200);
     await x.listen();
+    // It did not hand over to y: an admin there decides (SEC-070-08).
+    expect(await deliverTakeoverNotice(y.db)).toBe('contested');
+    expect(isFenced(x.db)).toBe(false);
+    expect((await stepDown(x)).status).toBe(200);
     expect(await deliverTakeoverNotice(y.db)).toBe('delivered');
     expect(isFenced(x.db)).toBe(true);
 
@@ -492,6 +493,8 @@ describe('a controller, its members, and a fencing with no controller left (P6-0
     // It comes back still believing it is the controller, at the lower epoch.
     await y.listen();
     expect(storedMode(y.db)).toBe(CONTROLLER);
+    expect(await deliverTakeoverNotice(x.db)).toBe('contested');
+    expect((await stepDown(y)).status).toBe(200);
     expect(await deliverTakeoverNotice(x.db)).toBe('delivered');
     expect(isFenced(y.db)).toBe(true);
     expect(fencedState(y.db)).toMatchObject({ epoch: 3, by_name: 'ctl-t' });
@@ -507,7 +510,8 @@ describe('a controller, its members, and a fencing with no controller left (P6-0
     await new Promise((resolve) => setTimeout(resolve, 5));
     const undo = posingAsController(b, 5);
     try {
-      expect((await claim(b, 5, b)).body.code).toBe('fenced');
+      expect((await claim(b, 5, b)).body.code).toBe('contested');
+      expect((await stepDown(c)).status).toBe(200);
     } finally {
       undo();
     }
@@ -528,7 +532,8 @@ describe('a controller, its members, and a fencing with no controller left (P6-0
       const epoch = epochOf(c) + 1;
       const undo = posingAsController(b, epoch);
       try {
-        expect((await claim(b, epoch, b)).body.code).toBe('fenced');
+        expect((await claim(b, epoch, b)).body.code).toBe('contested');
+        expect((await stepDown(c)).status).toBe(200);
       } finally {
         undo();
       }

@@ -314,7 +314,12 @@ Iterate locally; the test LXC is for release-upgrade validation, not day-to-day 
   server `services/controller-promotion.js` (every step of a change of controller: `promoteSelf`,
   `startHandover`, `cancelHandover`, `receiveFence`, `receiveHandoverDone`, `fenceSelf`,
   `promotionView`; nothing else writes the epoch or the mode of a running estate),
-  `sync/promotion-state.js` (`fencedState`, `handoverFreeze`, the takeover notice),
+  `sync/promotion-state.js` (`fencedState`, `handoverFreeze`, the takeover notice,
+  `contestedState` and `handedOverTo`: a live controller fences only for the member it handed
+  over to, any other claim leaves it contested until an admin steps it down or removes the
+  claimant), `checkBack` in `sync/find-controller.js` (a member that followed an unproven claim
+  goes back to the controller it left), `removeInstance` in `routes/instances.js` (every removal
+  of an instance from the list),
   `askEveryone` and `hello` in `sync/find-controller.js` (ask every listed instance what it is:
   every promotion does first), `sync/identity-proof.js` (a box with no credential proving which
   instance it is, for hello only), `backupRefusal` in `sync/mode.js` (may this box take or

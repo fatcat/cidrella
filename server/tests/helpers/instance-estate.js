@@ -33,7 +33,9 @@ import syncRoutes from '../../src/routes/sync.js';
 import { setPromotionRestart } from '../../src/services/controller-promotion.js';
 import { parseChanges } from '../../src/sync/changes.js';
 import { readCredential } from '../../src/sync/credential.js';
+import { UNPROVEN_FOLLOW_AFTER_MS } from '../../src/sync/find-controller.js';
 import { ensureSyncIdentity } from '../../src/sync/identity.js';
+import { noteControllerSilent } from '../../src/sync/promotion-state.js';
 import {
   CONTROLLER,
   ensureSyncLog,
@@ -256,3 +258,39 @@ export const hello = (to, credential, headers = {}) =>
     status: response.status,
     body: JSON.parse(response.body.toString('utf8')),
   }));
+
+/**
+ * `one` answers hello as the controller at `epoch` until the returned undo,
+ * standing for an instance that took over: a controller weighs a takeover
+ * only once the instance named confirms it (SEC-070-01).
+ */
+export function posingAsController(one, epoch) {
+  const was = { mode: readSyncState(one.db, 'mode'), epoch: readSyncState(one.db, 'epoch') };
+  writeSyncState(one.db, 'mode', CONTROLLER);
+  writeSyncState(one.db, 'epoch', String(epoch));
+  return () => {
+    writeSyncState(one.db, 'mode', was.mode);
+    writeSyncState(one.db, 'epoch', was.epoch);
+  };
+}
+
+/**
+ * The controller a member follows has not answered for long enough that an
+ * instance it did not name may be followed (SEC-070-08).
+ */
+export function silentLongEnough(db) {
+  noteControllerSilent(db, false);
+  noteControllerSilent(db, true, Date.now() - UNPROVEN_FOLLOW_AFTER_MS);
+}
+
+/** An admin on `one` accepts the takeover it contests. */
+export const stepDown = (one) =>
+  api(one).post('/api/instances/contested/step-down').send({ confirm: true });
+
+/** The details of the newest audit row of `action` on `one`, or null. */
+export function auditOf(one, action) {
+  const row = one.db
+    .prepare('SELECT details FROM audit_log WHERE action = ? ORDER BY id DESC')
+    .get(action);
+  return row ? JSON.parse(row.details) : null;
+}

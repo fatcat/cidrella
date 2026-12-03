@@ -57,6 +57,7 @@ describe('features store', () => {
       fenced: false,
       fenced_by: null,
       handover_to: null,
+      contested_by: null,
     });
     expect(store.isMember).toBe(false);
     expect(store.frozen).toBe(false);

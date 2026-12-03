@@ -45,6 +45,11 @@ const BACKUP_STANDING = [
   'fenced',
   'handover',
   'epoch_base',
+  'contested',
+  'handover_cancelled',
+  'notice_contested',
+  'followed_unproven',
+  'controller_silent_since',
 ];
 // About this box, whatever is restored onto it.
 const OWN_STATE = ['instance_name', 'dhcp_ready_term'];
