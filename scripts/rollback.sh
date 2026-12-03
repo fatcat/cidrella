@@ -271,6 +271,17 @@ info "Swapping symlink: $INSTALL_LINK -> $INACTIVE_SLOT"
 ln -sfn "$INACTIVE_SLOT" "$INSTALL_LINK"
 emit_event rollback pass phase=symlink-swap "active_slot=$INACTIVE_SLOT"
 
+# The DNS proxy's unit goes back to the one the restored release ships: its
+# code expects that unit's account and directory (0.7.0 changed both). Kept
+# here, not in a library: this script runs on its own.
+_proxy_unit_restored=false
+_proxy_unit_src="$INACTIVE_SLOT/scripts/systemd/cidrella-dns-proxy.service"
+_proxy_unit_dst=/etc/systemd/system/cidrella-dns-proxy.service
+if [ -f "$_proxy_unit_src" ] && [ -f "$_proxy_unit_dst" ] && ! cmp -s "$_proxy_unit_src" "$_proxy_unit_dst"; then
+  install -m 0644 -o root -g root "$_proxy_unit_src" "$_proxy_unit_dst.new" && mv -f "$_proxy_unit_dst.new" "$_proxy_unit_dst" &&
+    _proxy_unit_restored=true
+fi
+
 info "Reloading systemd..."
 systemctl daemon-reload
 
@@ -283,6 +294,12 @@ for _process in dns-proxy helper; do
   if systemctl list-unit-files "cidrella-${_process}.service" >/dev/null 2>&1; then
     if [ -f "$INACTIVE_SLOT/server/src/${_process}/main.js" ]; then
       systemctl reset-failed "cidrella-${_process}" 2>/dev/null || true
+      # A proxy whose unit was just put back runs under the old one until
+      # restarted.
+      if [ "$_process" = dns-proxy ] && [ "$_proxy_unit_restored" = true ]; then
+        systemctl restart cidrella-dns-proxy 2>/dev/null || warn "cidrella-dns-proxy did not restart; see journalctl -u cidrella-dns-proxy"
+        continue
+      fi
       systemctl start "cidrella-${_process}" 2>/dev/null || warn "cidrella-${_process} did not start; see journalctl -u cidrella-${_process}"
     else
       systemctl stop "cidrella-${_process}" 2>/dev/null || true

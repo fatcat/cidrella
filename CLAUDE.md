@@ -208,7 +208,9 @@ Iterate locally; the test LXC is for release-upgrade validation, not day-to-day 
   match, `run.js`, `protocol.js`; leaf imports only, which
   `tests/unit/helper/closure-guard.test.js` enforces) and `utils/helper-client.js` (its socket
   client, used by `privileged.js` alone), `createLog` in `ipc/log.js` (a process's log lines),
-  `ensure_service_user` in `scripts/lib/systemd-install.sh` (a system account for a unit;
+  `grantProxyDbRead` in `utils/proxy-db-access.js` (the DNS proxy's account reads the
+  database by an ACL; `prepare_dns_proxy_access` in `scripts/lib/data-dir.sh` is the install and
+  update side), `ensure_service_user` in `scripts/lib/systemd-install.sh` (a system account for a unit;
   `install_polkit_rule` beside it swaps a polkit rule in whole, since polkit reloads on the first
   write), `as_service_user`, `write_data_file` and `append_data_file` in
   `scripts/lib/data-dir.sh` (every step a root script takes in `/var/lib/cidrella`: it runs as

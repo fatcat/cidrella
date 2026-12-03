@@ -281,6 +281,17 @@ ssh "$SSH_TARGET" "
 # ═══════════════════════════════════════════════════════════
 
 UNITS_UPDATED=false
+PROXY_UNIT_CHANGED=false
+
+# The DNS proxy's account, its directory and its read on the database, before
+# its unit, which runs it as that account (SEC-070-06; update.sh does the same).
+ssh "$SSH_TARGET" "
+  command -v setfacl >/dev/null 2>&1 || apt-get install -y -qq acl >/dev/null 2>&1 || true
+  . ${INSTALL_DIR}/scripts/lib/systemd-install.sh
+  . ${INSTALL_DIR}/scripts/lib/data-dir.sh
+  ensure_service_user cidrella-dns >/dev/null
+  prepare_dns_proxy_access
+"
 
 # Compare and update systemd units
 for UNIT in cidrella.service cidrella-dnsmasq.service cidrella-anomaly.service cidrella-dns-proxy.service \
@@ -299,6 +310,7 @@ for UNIT in cidrella.service cidrella-dnsmasq.service cidrella-anomaly.service c
   if [ "$CHANGED" = "yes" ]; then
     ssh "$SSH_TARGET" "cp ${SRC} ${DST}"
     UNITS_UPDATED=true
+    [ "$UNIT" = cidrella-dns-proxy.service ] && PROXY_UNIT_CHANGED=true
     ok "Updated ${UNIT}"
   fi
 done
@@ -363,7 +375,11 @@ ssh "$SSH_TARGET" "
   if [ -f /etc/systemd/system/cidrella-dns-proxy.service ]; then
     systemctl enable cidrella-dns-proxy 2>/dev/null || true
     systemctl reset-failed cidrella-dns-proxy 2>/dev/null || true
-    systemctl start cidrella-dns-proxy 2>/dev/null || true
+    if [ ${PROXY_UNIT_CHANGED} = true ]; then
+      systemctl restart cidrella-dns-proxy 2>/dev/null || true
+    else
+      systemctl start cidrella-dns-proxy 2>/dev/null || true
+    fi
   fi
 "
 # The privileged helper, before the web app, which asks it for every probe

@@ -7,6 +7,7 @@ const registry = vi.hoisted(() => ({ source: null }));
 vi.mock('../../../src/backends/index.js', () => ({
   getService: () => ({ logSource: () => registry.source }),
 }));
+vi.mock('../../../src/db/duckdb.js', () => ({ logDnsQuery: vi.fn() }));
 
 const { queryLogPath } = await import('../../../src/utils/query-log.js');
 const { writeQueryLine, setQueryLogPath, resetQueryLogWriter } =
@@ -41,6 +42,20 @@ afterEach(() => {
 });
 
 describe('the query log for the DNS backend', () => {
+  it('is written by the web app from the rows the proxy reports (SEC-070-06)', async () => {
+    const { sinkQueryRow } = await import('../../../src/services/dns-proxy-sinks.js');
+    registry.source = { path: file, proxyQueries: true };
+    sinkQueryRow({ ...entry('10.0.0.6'), ts: '2026-10-11T13:30:11.000Z' });
+    sinkQueryRow({ ...entry('fd00::6'), ts: 'not a time' });
+    await settle();
+    const lines = fs.readFileSync(file, 'utf8').trimEnd().split('\n');
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toMatch(
+      /^Oct 11 \d\d:30:11 proxy: query\[A\] host\.example from 10\.0\.0\.6,/,
+    );
+    expect(lines[1]).toMatch(/ from fd00::6, NOERROR, 2 ms$/);
+  });
+
   it("appends to a backend's log that asks for the proxy's lines, either family", async () => {
     registry.source = { path: file, proxyQueries: true };
     fs.writeFileSync(file, 'Oct 11 13:00:00 a daemon line\n');

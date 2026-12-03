@@ -3,5 +3,7 @@
 # answering while the web app restarts. s6 starts it again when it exits:
 # the web app asks it to when its code changed, and kills it when it stops
 # answering.
-s6-setuidgid cidrella
+# Its own account (SEC-070-06): the database by an ACL, /data/dns-proxy its
+# one place to write (init-data.sh).
+s6-setuidgid cidrella-dns
 node /app/server/src/dns-proxy/main.js

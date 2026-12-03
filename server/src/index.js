@@ -23,6 +23,7 @@ process.on('uncaughtException', (err) => {
   // and cidrella-rollback as escape hatches.
 });
 
+import { grantProxyDbRead } from './utils/proxy-db-access.js';
 import { initDb, getDb, getSetting } from './db/init.js';
 import * as Range from './models/range.js';
 import { reconcileManagedReverseDns } from './models/dns-record.js';
@@ -303,6 +304,9 @@ async function main() {
 
   // Initialize database
   await initDb(DATA_DIR);
+  // The DNS proxy's account reads it by an ACL (SEC-070-06). Not waited on:
+  // the proxy keeps serving from its last reads until it can open it again.
+  void grantProxyDbRead(getDb().name);
 
   // A restore parks what the backup must not replace (the operator's
   // two-factor enrolment; this box's instances, epoch and DHCP assignment,

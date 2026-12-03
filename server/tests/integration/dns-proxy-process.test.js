@@ -191,9 +191,10 @@ describe('the DNS proxy process', () => {
     }, 15000);
   }, 20000);
 
-  it('created its socket and saved config owner-only', () => {
+  it('created its socket for its group, and nobody else', () => {
+    // The web app runs as another user in the proxy's group (SEC-070-06).
     const { socket } = proxyRuntimePaths(tmpDir);
-    expect(fs.statSync(socket).mode & 0o077).toBe(0);
+    expect(fs.statSync(socket).mode & 0o777).toBe(0o660);
   });
 });
 

@@ -35,6 +35,12 @@ members that keep serving DNS and DHCP from a synced copy.
   server has its own DUID. DHCPv4 clients renew as usual.
 - Anomaly detection scores the controller's own clients only; a member's clients are not scored.
 - The Resolution Map shows the queries of the box you are looking at.
+- Rolling back below 0.7.0 with `cidrella-rollback` leaves the DNS proxy's 0.7.0 unit, which
+  the older proxy cannot run under: DNS falls back to the backend answering on port 53 itself.
+  Put the older unit back with
+  `cp /opt/cidrella/scripts/systemd/cidrella-dns-proxy.service /etc/systemd/system/ &&
+  systemctl daemon-reload && systemctl restart cidrella-dns-proxy`. A failed update's own
+  rollback does this for you.
 
 ### New
 
@@ -108,6 +114,18 @@ members that keep serving DNS and DHCP from a synced copy.
   planted in `/var/lib/cidrella` could not be used to write or expose a system file. The
   update into 0.7.0 still starts under the old updater; the protection holds from the next
   update on.
+- **The key the updater trusts is kept where only root can write it.** The record of the
+  release signing key moved from `/var/lib/cidrella/.key-state.json`, in the service user's
+  directory, to `/etc/cidrella/key-state.json`. Code running as `cidrella` could have replaced
+  it with its own key, and the next update would have taken a release signed with it. The old
+  file is removed without being read: no key rotation has been published, so nothing in it was
+  needed.
+- **The DNS proxy runs as an account of its own, `cidrella-dns`.** It parses packets from
+  the network, and as `cidrella` a flaw there could have written the database, read the sync
+  credential and other secrets, and reached the privileged helper. Now it reads the database
+  and writes its own directory, `/var/lib/cidrella/dns-proxy`, and nothing else. The database
+  files become 0640 (they were readable by every local account) with an ACL for the proxy; the
+  `acl` package is installed for it. The PowerDNS query log lines are written by the web app.
 - **DHCP clients are given only a member's own DNS address.** A member reports the addresses
   it answers DNS on, and DHCP clients are given them. Now the controller keeps one only when it
   is in a network CIDRella manages or is the member's own address, and a member can change its

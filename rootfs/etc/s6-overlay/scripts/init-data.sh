@@ -79,6 +79,27 @@ adduser -D -u "$PUID" -G cidrella -H -s /sbin/nologin cidrella
 touch /data/dnsmasq/dnsmasq.log
 chmod 644 /data/dnsmasq/dnsmasq.log
 
+# The web app reaches the DNS proxy's socket through the proxy's group.
+addgroup cidrella cidrella-dns 2>/dev/null
+
 # Set ownership on data directory
 chown -R "$PUID:$PGID" /data
 echo "Data directory owned by cidrella (PUID=$PUID PGID=$PGID)"
+
+# The DNS proxy runs as cidrella-dns (SEC-070-06): it writes its own
+# directory alone, the web app's, group cidrella-dns, setgid, and reads the
+# database by an ACL, the files then 0640 (the web app grants it again at
+# every boot, for the -wal and -shm SQLite makes again). A volume without
+# ACLs keeps the database's mode.
+mkdir -p /data/dns-proxy
+if [ -f /data/runtime/dns-proxy-config.json ] && [ ! -e /data/dns-proxy/dns-proxy-config.json ]; then
+  cp /data/runtime/dns-proxy-config.json /data/dns-proxy/dns-proxy-config.json
+fi
+chown -R "$PUID:cidrella-dns" /data/dns-proxy
+chmod 2770 /data/dns-proxy
+chmod 0640 /data/dns-proxy/dns-proxy-config.json 2>/dev/null
+if setfacl -m u:cidrella-dns:x /data 2>/dev/null; then
+  for db in /data/cidrella.db /data/cidrella.db-wal /data/cidrella.db-shm; do
+    [ -f "$db" ] && setfacl -m u:cidrella-dns:r "$db" && chmod 0640 "$db"
+  done
+fi

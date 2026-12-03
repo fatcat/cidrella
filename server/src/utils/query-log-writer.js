@@ -1,14 +1,13 @@
 /**
  * Appends the DNS proxy's query lines (utils/query-log-line.js) to one file,
  * the DNS backend's log. Which file, or none, is the caller's: the web app
- * works it out from the backend (utils/query-log.js) and the proxy process is
- * told it. This module imports nothing of CIDRella's but the line format, so
- * the proxy process can carry it.
+ * works it out from the backend (utils/query-log.js) and writes the lines
+ * from the query rows the proxy reports (services/dns-proxy-sinks.js).
  *
  * The file is opened for append, so the daemons writing into the same file
  * and a truncation (Clear, logrotate's copytruncate) leave whole lines. It is
  * checked every few seconds and reopened when it was replaced or removed.
- * A write never throws into the proxy: an error is logged once and the
+ * A write never throws into the caller: an error is logged once and the
  * writer stays quiet until the next check.
  */
 import fs from 'fs';

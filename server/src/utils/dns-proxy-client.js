@@ -98,8 +98,9 @@ export const stopProxyClient = (options) => client.stop(options);
 export function sendProxyConfig(next, { rebind = false } = {}) {
   config = next;
   try {
-    fs.mkdirSync(path.dirname(paths.config), { recursive: true, mode: 0o700 });
-    atomicWrite(paths.config, JSON.stringify(next), { mode: 0o600 });
+    // Read by the proxy, which is in the directory's group (constants.js).
+    fs.mkdirSync(path.dirname(paths.config), { recursive: true, mode: 0o750 });
+    atomicWrite(paths.config, JSON.stringify(next), { mode: 0o640 });
   } catch (err) {
     proxyLog('error', 'Could not save the DNS proxy config', { error: err.message });
   }

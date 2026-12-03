@@ -342,9 +342,9 @@ info "Installing system dependencies..."
 if ! apt-get update -qq >/dev/null 2>&1; then
   warn "apt-get update failed; continuing with existing package lists"
 fi
-if ! apt-get install -y -qq build-essential arping iputils-ping openssl curl dnsutils dnsmasq-utils rsync sudo minisign libcap2-bin python3 python3-setuptools python3-sklearn python3-numpy python3-joblib >/dev/null 2>&1; then
+if ! apt-get install -y -qq build-essential arping iputils-ping openssl curl dnsutils dnsmasq-utils rsync sudo minisign libcap2-bin acl python3 python3-setuptools python3-sklearn python3-numpy python3-joblib >/dev/null 2>&1; then
   err "apt-get failed installing base dependencies. Run this to see why:"
-  err "  apt-get update && apt-get install -y build-essential arping iputils-ping openssl curl dnsutils dnsmasq-utils rsync sudo minisign libcap2-bin python3 python3-setuptools python3-sklearn python3-numpy python3-joblib"
+  err "  apt-get update && apt-get install -y build-essential arping iputils-ping openssl curl dnsutils dnsmasq-utils rsync sudo minisign libcap2-bin acl python3 python3-setuptools python3-sklearn python3-numpy python3-joblib"
   exit 1
 fi
 if ! command -v openssl >/dev/null 2>&1; then
@@ -761,7 +761,14 @@ ok "Installed cidrella-anomaly.service"
 emit_event systemd pass unit=cidrella-anomaly.service
 
 # The DNS proxy and encrypted forwarder, a process of their own so DNS keeps
-# answering while the web app restarts.
+# answering while the web app restarts, under an account of its own: it parses
+# packets from the network, and may read the database and write its own
+# directory, nothing else of CIDRella's (SEC-070-06).
+if ! ensure_service_user cidrella-dns >/dev/null || ! prepare_dns_proxy_access; then
+  err "Could not set up the cidrella-dns account and its directory."
+  emit_event systemd fail reason=dns-proxy-user
+  exit 1
+fi
 _install_unit "$INSTALL_DIR/scripts/systemd/cidrella-dns-proxy.service" /etc/systemd/system/cidrella-dns-proxy.service
 ok "Installed cidrella-dns-proxy.service"
 emit_event systemd pass unit=cidrella-dns-proxy.service

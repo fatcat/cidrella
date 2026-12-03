@@ -852,7 +852,7 @@ fi
 # CURRENT slot, i.e. the pubkey install.sh had embedded when THIS version
 # was installed. That still works for the common no-rotation case, but
 # rotation changes the effective trust anchor. Use the resolver from
-# rotation.sh if available (which consults .key-state.json first); fall
+# rotation.sh if available (which consults /etc/cidrella/key-state.json first); fall
 # back to the shipped file for pre-v0.4.9 slots.
 PUBKEY_FILE="$INSTALL_LINK/scripts/cidrella.pub"
 if declare -F current_primary_pubkey_file >/dev/null 2>&1; then
@@ -1481,9 +1481,29 @@ fi
 # earlier release had it: the update that brings it is the one that adds it.
 # Started after the swap below, since its start condition looks for the
 # proxy's entry point through /opt/cidrella.
+# Since 0.7.0 it runs as an account of its own (SEC-070-06): the account, its
+# directory and its read on the database come first, or the unit could not
+# start. setfacl comes with the acl package; without it the database keeps
+# its mode and the proxy reads it by that.
+PROXY_UNIT_CHANGED=false
 if [ -f "$TARGET_SLOT/scripts/systemd/cidrella-dns-proxy.service" ]; then
+  if grep -q '^User=cidrella-dns' "$TARGET_SLOT/scripts/systemd/cidrella-dns-proxy.service"; then
+    if ! command -v setfacl >/dev/null 2>&1; then
+      apt-get install -y -qq acl >/dev/null 2>&1 || warn "Could not install acl: the database keeps its mode"
+    fi
+    if [ "$(ensure_service_user cidrella-dns)" = "created" ]; then
+      ok "Created the cidrella-dns account"
+    fi
+    if ! prepare_dns_proxy_access; then
+      err "Could not set up the cidrella-dns account's group and directory."
+      emit_event switchover fail reason=dns-proxy-user
+      write_progress "failed" 70 "DNS proxy account setup failed" "prepare_dns_proxy_access failed"
+      exit 1
+    fi
+  fi
   if [ "$(install_systemd_unit "$TARGET_SLOT/scripts/systemd/cidrella-dns-proxy.service" /etc/systemd/system/cidrella-dns-proxy.service)" = "changed" ]; then
     emit_event switchover pass unit=cidrella-dns-proxy.service
+    PROXY_UNIT_CHANGED=true
   fi
   systemctl daemon-reload 2>/dev/null || true
   systemctl enable cidrella-dns-proxy 2>/dev/null || warn "Could not enable cidrella-dns-proxy (non-fatal)"
@@ -1598,9 +1618,16 @@ systemctl daemon-reload
 # it a config, so on the first update that brings it the old web app still
 # holds port 53 here without a conflict. One already running keeps running:
 # the new web app restarts it only when its code changed.
+# A unit that changed (0.7.0 changed its account and directory) is
+# restarted: start would leave the running one as it was. It serves from the
+# config prepare_dns_proxy_access moved, so DNS stops for a moment only.
 if systemctl is-enabled --quiet cidrella-dns-proxy 2>/dev/null; then
   systemctl reset-failed cidrella-dns-proxy 2>/dev/null || true
-  systemctl start cidrella-dns-proxy || warn "Failed to start cidrella-dns-proxy (non-fatal, the web app retries)"
+  if [ "$PROXY_UNIT_CHANGED" = true ] && systemctl is-active --quiet cidrella-dns-proxy 2>/dev/null; then
+    systemctl restart cidrella-dns-proxy || warn "Failed to restart cidrella-dns-proxy (non-fatal, the web app retries)"
+  else
+    systemctl start cidrella-dns-proxy || warn "Failed to start cidrella-dns-proxy (non-fatal, the web app retries)"
+  fi
 fi
 # The privileged helper, before the web app too: the new web app asks it for
 # every probe and daemon change from its first boot. A failure shows in the
@@ -1847,6 +1874,18 @@ write_progress "rolling_back" 95 "New version failed, auto-rolling back..." "$RO
 # Swap symlink back
 ln -sfn "$ACTIVE_SLOT" "$INSTALL_LINK"
 
+# The proxy's unit goes back to the one the restored release ships: its code
+# expects that unit's account and directory (0.7.0 changed both). The proxy
+# is then stopped here and started again after the database is restored.
+PROXY_UNIT_RESTORED=false
+if [ -f "$ACTIVE_SLOT/scripts/systemd/cidrella-dns-proxy.service" ] && [ -f /etc/systemd/system/cidrella-dns-proxy.service ]; then
+  if [ "$(install_systemd_unit "$ACTIVE_SLOT/scripts/systemd/cidrella-dns-proxy.service" /etc/systemd/system/cidrella-dns-proxy.service)" = "changed" ]; then
+    systemctl daemon-reload 2>/dev/null || true
+    systemctl stop cidrella-dns-proxy 2>/dev/null || true
+    PROXY_UNIT_RESTORED=true
+  fi
+fi
+
 # The DNS proxy reads the database the snapshot is about to be copied over.
 # A release without its own proxy process runs the proxy in the web app:
 # stop this one so the two do not fight over port 53. Otherwise have it
@@ -1899,6 +1938,12 @@ systemctl daemon-reload
 # healthy version, leaving the appliance down: exactly the outcome auto-rollback
 # exists to prevent. Observed on testerella 2026-08-19.
 systemctl reset-failed cidrella 2>/dev/null || true
+
+# The proxy stopped above for its restored unit, back before the web app.
+if [ "$PROXY_UNIT_RESTORED" = true ]; then
+  systemctl reset-failed cidrella-dns-proxy 2>/dev/null || true
+  systemctl start cidrella-dns-proxy 2>/dev/null || warn "cidrella-dns-proxy did not start; see journalctl -u cidrella-dns-proxy"
+fi
 
 # Same reason the switchover restart above is guarded: a bare restart under
 # `set -e` + `trap on_error ERR` aborts the script here, which would skip the

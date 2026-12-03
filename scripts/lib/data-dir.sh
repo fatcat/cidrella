@@ -43,3 +43,39 @@ append_data_file() {
 make_data_dir() {
   as_service_user mkdir -p -m 0750 "$1"
 }
+
+# prepare_dns_proxy_access: what the DNS proxy needs to run as its own
+# account, cidrella-dns (SEC-070-06), which ensure_service_user made first.
+# The web app's account joins its group, to reach its socket. The proxy's
+# directory, $DATA_DIR/dns-proxy, is the web app's, group cidrella-dns,
+# setgid, 2770: the proxy may write there and nowhere else in the data
+# directory. The config the web app last gave it moves there from runtime/,
+# so it serves from its first start. And it is given read on the database by
+# an ACL, the files then 0640 (server/src/utils/proxy-db-access.js does the
+# same at every boot, for the -wal and -shm SQLite makes again); without
+# setfacl, or on a filesystem without ACLs, the modes are left as they are.
+# Every step in the data directory runs as the service user.
+prepare_dns_proxy_access() {
+  local proxy_user=cidrella-dns
+  local data_dir="${DATA_DIR:-/var/lib/cidrella}"
+  local dir="$data_dir/dns-proxy"
+  if ! id -nG "$CIDRELLA_SERVICE_USER" 2>/dev/null | tr ' ' '\n' | grep -qx "$proxy_user"; then
+    usermod -aG "$proxy_user" "$CIDRELLA_SERVICE_USER" || return 1
+  fi
+  as_service_user mkdir -p "$dir" || return 1
+  as_service_user chgrp "$proxy_user" "$dir" || return 1
+  as_service_user chmod 2770 "$dir" || return 1
+  if [ -f "$data_dir/runtime/dns-proxy-config.json" ] && [ ! -e "$dir/dns-proxy-config.json" ]; then
+    as_service_user sh -c 'cp "$1" "$2.tmp" && chmod 0640 "$2.tmp" && mv -f "$2.tmp" "$2"' _ \
+      "$data_dir/runtime/dns-proxy-config.json" "$dir/dns-proxy-config.json" || true
+  fi
+  command -v setfacl >/dev/null 2>&1 || return 0
+  as_service_user setfacl -m "u:$proxy_user:x" -- "$data_dir" 2>/dev/null || return 0
+  local file
+  for file in "$data_dir/cidrella.db" "$data_dir/cidrella.db-wal" "$data_dir/cidrella.db-shm"; do
+    [ -f "$file" ] && [ ! -L "$file" ] || continue
+    as_service_user setfacl -m "u:$proxy_user:r" -- "$file" 2>/dev/null &&
+      as_service_user chmod 0640 "$file"
+  done
+  return 0
+}

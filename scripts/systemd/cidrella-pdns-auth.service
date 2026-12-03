@@ -30,6 +30,9 @@ AmbientCapabilities=
 # Same sandbox as cidrella-kea@.service.
 ProtectSystem=strict
 ReadWritePaths=/var/lib/cidrella/pdns
+# Group cidrella may reach the privileged helper's socket; this daemon has
+# no business there, and parses packets from the network (SEC-070-10).
+InaccessiblePaths=-/run/cidrella-helper
 ProtectHome=true
 PrivateTmp=true
 PrivateDevices=true

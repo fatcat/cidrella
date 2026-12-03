@@ -41,6 +41,9 @@ CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_NET_RAW
 # setuid capabilities.
 ProtectSystem=strict
 ReadWritePaths=/var/lib/cidrella/kea
+# Group cidrella may reach the privileged helper's socket; this daemon has
+# no business there, and parses packets from the network (SEC-070-10).
+InaccessiblePaths=-/run/cidrella-helper
 ProtectHome=true
 PrivateTmp=true
 PrivateDevices=true

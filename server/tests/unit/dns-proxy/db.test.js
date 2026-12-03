@@ -87,3 +87,23 @@ describe("the DNS proxy's database", () => {
     expect(setting('dnssec_enabled')).toBe('false');
   });
 });
+
+describe('opening a database the proxy cannot read yet (SEC-070-06)', () => {
+  // As its own account the proxy cannot make the -wal and -shm files. Root
+  // can, whatever the modes, so the case cannot be made as root.
+  it.skipIf(process.getuid?.() === 0)('throws, and keeps no connection, until it can', () => {
+    closeProxyDb();
+    writer.close();
+    // Every connection closed: SQLite removed the -wal and -shm.
+    expect(fs.existsSync(`${file}-shm`)).toBe(false);
+    fs.chmodSync(dir, 0o555);
+    try {
+      expect(() => openProxyDb(file)).toThrow();
+      expect(proxyDb()).toBeNull();
+    } finally {
+      fs.chmodSync(dir, 0o755);
+    }
+    writer = new Database(file);
+    expect(openProxyDb(file)).toBe(proxyDb());
+  });
+});

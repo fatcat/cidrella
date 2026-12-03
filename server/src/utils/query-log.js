@@ -4,8 +4,8 @@
  * while the proxy is in front of it, so the proxy's lines are what the log
  * viewer, the metrics aggregator and passive liveness read there. With
  * dnsmasq, which logs its own queries, nothing is written. The writing is
- * utils/query-log-writer.js; the proxy facade (utils/dns-proxy.js) hands
- * it this path and hands it again when the DNS role moves.
+ * utils/query-log-writer.js, from the query rows the proxy reports
+ * (services/dns-proxy-sinks.js).
  */
 import { getService } from '../backends/index.js';
 

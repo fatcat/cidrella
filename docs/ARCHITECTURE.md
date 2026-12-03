@@ -472,16 +472,27 @@ updates or stalls. It runs as `cidrella-dns-proxy.service` natively, the
 `CIDRELLA_DNS_PROXY_SUPERVISOR` tells the web app which (`systemd`, `s6`, or
 unset for the child).
 
+- **Its account.** It parses packets from the network, so it runs as
+  `cidrella-dns`, outside group `cidrella` (SEC-070-06). It writes
+  `DATA_DIR/dns-proxy` alone (the web app's, group `cidrella-dns`, setgid,
+  2770; the web app's account is in that group) and reads the database by an
+  ACL, the database files 0640: `prepare_dns_proxy_access` in
+  `scripts/lib/data-dir.sh` sets that up, and `utils/proxy-db-access.js`
+  grants the ACL again at every boot, since SQLite makes the `-wal` and
+  `-shm` anew. Without setfacl or ACL support the files keep their mode. The
+  unit makes `sync/`, `certs/`, `backups/`, `snapshots/`, `runtime/` and the
+  helper's socket inaccessible to it. The query lines the DNS backend's log
+  carries for PowerDNS are written by the web app from the proxy's query rows.
 - **Talking to it.** The web app's client (`utils/dns-proxy-client.js`)
-  connects to `DATA_DIR/runtime/dns-proxy.sock` (owner-only; the path must fit
+  connects to `DATA_DIR/dns-proxy/dns-proxy.sock` (0660; the path must fit
   in 107 bytes) and sends one JSON object per line (`dns-proxy/protocol.js`).
   `dns-proxy/runtime.js` answers the messages; the tests drive the same
   runtime in their own process (`tests/helpers/proxy-in-process.js`).
   `utils/dns-proxy.js` and `utils/encrypted-forwarder.js` keep their export
   names as facades over the client.
 - **Config.** Where to listen and forward is computed in the web app
-  (`proxyConfigNow`) and saved to `DATA_DIR/runtime/dns-proxy-config.json`
-  (0600), so a proxy that starts first serves from it.
+  (`proxyConfigNow`) and saved to `DATA_DIR/dns-proxy/dns-proxy-config.json`
+  (0640), so a proxy that starts first serves from it.
 - **The database.** The proxy opens it read-only with a zero busy timeout
   (`dns-proxy/db.js`) and never writes it; a setting reads through a 2 s
   cache. It sends query rows, the clients it saw and Resolution Map events to

@@ -14,9 +14,19 @@ function atomicWriteTempPath(filePath) {
   return path.join(path.dirname(filePath), `.${path.basename(filePath)}.tmp.${process.pid}`);
 }
 
-/** Replace `filePath` with `content` in one rename. */
+/**
+ * Replace `filePath` with `content` in one rename. The temp name is known in
+ * advance, and another account may write in the directory (the DNS proxy's,
+ * SEC-070-06): whatever sits there is removed (a link is unlinked, never
+ * followed) and the file made anew, refused if one appears in between.
+ */
 export function atomicWrite(filePath, content, { mode } = {}) {
   const tmpPath = atomicWriteTempPath(filePath);
-  fs.writeFileSync(tmpPath, content, mode === undefined ? 'utf-8' : { encoding: 'utf-8', mode });
+  fs.rmSync(tmpPath, { force: true });
+  fs.writeFileSync(tmpPath, content, {
+    encoding: 'utf-8',
+    flag: 'wx',
+    ...(mode === undefined ? {} : { mode }),
+  });
   fs.renameSync(tmpPath, filePath);
 }

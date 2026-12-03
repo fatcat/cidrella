@@ -15,8 +15,13 @@ StartLimitBurst=10
 
 [Service]
 Type=simple
-User=cidrella
-Group=cidrella
+# Its own account (SEC-070-06): it parses packets from the network, so it
+# gets nothing of CIDRella's it does not need. It reads the database by an
+# ACL and writes /var/lib/cidrella/dns-proxy alone; the web app's account is
+# in its group, to reach its socket there. Not group cidrella: the helper's
+# socket and the web app's files are that group's.
+User=cidrella-dns
+Group=cidrella-dns
 WorkingDirectory=/opt/cidrella
 ExecStart=/usr/local/bin/cidrella-node server/src/dns-proxy/main.js
 Environment=DATA_DIR=/var/lib/cidrella
@@ -29,9 +34,14 @@ RestartSec=1
 RestartPreventExitStatus=64
 SuccessExitStatus=143 64
 
-# The same sandbox as cidrella.service.
+# The same sandbox as cidrella.service, but for where it may write, and what
+# it may not see at all whatever the modes: the sync identity and
+# credential, the certificates, backups and snapshots, the web app's control
+# files and the helper's socket.
 ProtectSystem=strict
-ReadWritePaths=/var/lib/cidrella
+ReadWritePaths=-/var/lib/cidrella/dns-proxy
+InaccessiblePaths=-/var/lib/cidrella/sync -/var/lib/cidrella/certs -/var/lib/cidrella/backups -/var/lib/cidrella/snapshots -/var/lib/cidrella/runtime -/run/cidrella-helper
+ProtectProc=invisible
 ProtectHome=true
 PrivateTmp=true
 PrivateDevices=true

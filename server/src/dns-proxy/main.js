@@ -68,6 +68,8 @@ function readSavedConfig() {
 const ipc = createIpcServer({
   socketPath: paths.socket,
   name: 'DNS proxy',
+  // The web app runs as another user, in this one's group (constants.js).
+  mode: 0o660,
   onMessage: (message) => {
     runtime.handle(message).catch((err) =>
       proxyLog('error', 'Handling a web app message failed', {

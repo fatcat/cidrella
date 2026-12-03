@@ -84,9 +84,17 @@ RUN apk add --no-cache radvd && \
 RUN addgroup -g 65532 cidrella && \
     adduser -D -u 65532 -G cidrella -H -s /sbin/nologin cidrella
 
+# The DNS proxy's account (rootfs/etc/s6-overlay/s6-rc.d/dns-proxy): it
+# parses packets from the network, so it reads the database by an ACL and
+# writes /data/dns-proxy alone (SEC-070-06). The web app joins its group at
+# start (init-data.sh), to reach its socket. setfacl is acl's.
+RUN apk add --no-cache acl && \
+    addgroup -g 65530 cidrella-dns && \
+    adduser -D -u 65530 -G cidrella-dns -H -s /sbin/nologin cidrella-dns
+
 # The privileged helper's account (rootfs/etc/s6-overlay/s6-rc.d/helper). It
-# alone may run arping and ping, so the web app and the DNS proxy, which run
-# as cidrella, send no raw packets. The capability goes on last: chown clears
+# alone may run arping and ping, so the web app and the DNS proxy send no raw
+# packets. The capability goes on last: chown clears
 # it. A busybox ping would take the whole multi-call binary with it, so the
 # build stops instead.
 RUN addgroup -g 65531 cidrella-helper && \

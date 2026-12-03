@@ -14,35 +14,20 @@ Entries under **Will not fix** are decided: the maintainer chose to leave them. 
 the behavior they describe is explained when someone runs into it. Do not raise or fix them
 again unless the maintainer reopens one.
 
-#### SEC-070-09: The updater's signing trust anchor lives in the service user's directory
+#### SEC-070-10: The other daemons running as `cidrella` can reach the helper's socket
 
-**high**, confirmed in code (found by the SEC-070-03 re-review, 2026-12-02). `scripts/lib/rotation.sh:33`, `scripts/update.sh:855-858`, `scripts/lib/rotation.sh:124-141`
+**low**, found while fixing SEC-070-06, 2026-12-02. `scripts/systemd/cidrella-pdns-recursor.service`, `cidrella-pdns-auth.service`, `cidrella-kea@.service`, `cidrella-radvd.service`, `server/src/helper/main.js`
 
-- **What happens:** `KEY_STATE_FILE` is `/var/lib/cidrella/.key-state.json`, and `update.sh`
-  verifies a release tarball against its `primary_pubkey`. The directory belongs to `cidrella`,
-  so code running as that user can unlink the file, even a root-owned 0600 one, and put its own
-  key there. The next update then accepts a tarball signed with that key, which is root on the
-  host once delivered (a MITM, a repository compromise, or an operator running `--tarball`).
-  `save_key_state` also writes `${KEY_STATE_FILE}.tmp.$$` as root through `writeFileSync`, which
-  follows a planted link at that guessable name, and its `chmod 600` after the `mv` races a swap.
-- **Why:** The key state was put beside the rest of CIDRella's data; nothing in it belongs to
-  the service user.
-- **Fix:** Keep it root-only, e.g. `/etc/cidrella/key-state.json`, 0600 in a 0700 root directory,
-  written with a temp file made by `mktemp` in that directory. On the first run after the move,
-  do not copy the old file's `primary_pubkey` blindly: derive it again from the shipped key and
-  the verified rotation announcements.
-
-#### SEC-070-06: The DNS proxy runs as the web app's user, with the helper socket in reach
-
-**medium**, confirmed in code. `scripts/systemd/cidrella-dns-proxy.service`, `server/src/ipc/server.js`, `server/src/helper/main.js:106`
-
-- **What happens:** The proxy parses packets from the LAN and the internet, but runs as
-  `cidrella` with `ReadWritePaths=/var/lib/cidrella`. A compromise there can write the database,
-  read `jwt_secret`, the sync key and credential, and connect to the helper socket
-  (0660, group `cidrella`, no peer check), where a new connection replaces the web app's and can
-  ask for unit stops and an update.
-- **Fix:** Run the proxy as its own user outside group `cidrella`, the database read-only, `sync/`
-  inaccessible. Have the helper check the peer uid (`SO_PEERCRED`).
+- **What happens:** PowerDNS Recursor and Authoritative, Kea and radvd run as `cidrella`, so
+  they are in the group that may connect to `/run/cidrella-helper/helper.sock`. Recursor and
+  Kea parse packets from the network; a flaw there could ask the helper for unit stops and an
+  update. Their units confine their writes to their own directories, but not their connects.
+- **Why:** The helper trusts group `cidrella`; it has no peer check, since Node exposes no
+  `SO_PEERCRED`.
+- **Done so far:** the four systemd units carry `InaccessiblePaths=-/run/cidrella-helper`
+  (2026-12-02). Docker has no such sandbox: there they still reach it.
+- **Fix:** Their own accounts, as the DNS proxy has (SEC-070-06), or a peer check in the helper
+  through a native `SO_PEERCRED`.
 
 #### SEC-070-08: Lower-severity design items from the 0.7.0 security review
 
@@ -50,7 +35,6 @@ again unless the maintainer reopens one.
 
 - `server/src/routes/sync.js:98-103`: unauthenticated `/api/sync/hello` returns the mode and
   epoch headers (by design for discovery; noted).
-- Both boxes send `Strict-Transport-Security: max-age=0`, which turns HSTS off.
 - `server/src/sync/find-controller.js` `confirmsTakeover`: the controller believes what the
   named instance answers about its own mode and epoch. An instance that is listed and fully in an
   attacker's hands (it needs an admin's join token) can still answer as controller at a higher
@@ -60,6 +44,14 @@ again unless the maintainer reopens one.
 ---
 
 ## Will not fix
+
+#### SEC-070-08-HSTS: CIDRella sends `Strict-Transport-Security: max-age=0`
+
+Decided 2026-12-02 by the maintainer: kept. The certificate is self-signed until one is
+uploaded, and HSTS on a self-signed host makes the browser's warning impossible to click past,
+locking the user out for the max-age; going back to a self-signed certificate after uploading
+one would do the same. `max-age=0` also clears an entry an older release left
+(`server/src/index.js`, the helmet setup).
 
 #### DNSMASQ-02: A reservation change reaches dnsmasq twice and logs a duplicate per line
 

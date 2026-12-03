@@ -15,9 +15,12 @@ export const DATA_DIR =
 
 // Where the web app and the proxy process meet: the socket the proxy listens
 // on, and the config the web app last gave it (read at the proxy's start, so
-// it serves before the web app is up).
+// it serves before the web app is up). The proxy runs as its own user
+// (cidrella-dns, SEC-070-06) and may write here alone: the directory is the
+// web app's, group cidrella-dns, setgid, 2770 (install.sh makes it), so the
+// web app's other control files in runtime/ are out of its reach.
 export function proxyRuntimePaths(dataDir = DATA_DIR) {
-  const dir = path.join(dataDir, 'runtime');
+  const dir = path.join(dataDir, 'dns-proxy');
   return {
     dir,
     socket: path.join(dir, 'dns-proxy.sock'),

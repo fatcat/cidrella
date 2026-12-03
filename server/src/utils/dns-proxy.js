@@ -11,7 +11,6 @@ import fs from 'fs';
 import path from 'path';
 import { getSetting } from '../db/init.js';
 import { listenableAddresses, selectInterfaceNames } from './interface-config.js';
-import { queryLogPath } from './query-log.js';
 import { roleSwitchedOff } from './role-switches.js';
 import { getDnsBackend, onBackendChanged } from '../backends/index.js';
 import {
@@ -121,7 +120,6 @@ export function proxyConfigNow() {
     // No backend yet: nothing to ask again, and no chain to split.
     forwardsUnknownItself: dnsBackendProperty('forwardsUnknownItself', true),
     splitWildcardChains: dnsBackendProperty('splitWildcardChains', false),
-    queryLogPath: queryLogPath(),
     dnsOff: roleSwitchedOff('dns'),
     geoipDbPath: geoipDbPath(),
   };

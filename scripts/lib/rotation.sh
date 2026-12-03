@@ -12,7 +12,13 @@
 #   - apply_rotation_announcements:  verifies each, applies those with
 #                                    sequence_number > max_seen, updates state
 #
-# The state file lives at $DATA_DIR/.key-state.json (default /var/lib/cidrella):
+# The state file lives at /etc/cidrella/key-state.json, 0600 in a 0700
+# directory, both the updater's (root's). It names the key every release is
+# verified against, so it never lives where the service user can write: until
+# 0.7.0 it was $DATA_DIR/.key-state.json, which that user could replace with
+# its own key (SEC-070-09). That file is not read, only removed: no rotation
+# was ever published, so nothing in it was ever needed, and a key it names
+# cannot be told from one an attacker put there.
 #   {
 #     "max_seen_sequence_number": 0,
 #     "primary_pubkey": "RWR...",        (or null to use shipped scripts/cidrella.pub)
@@ -30,7 +36,9 @@ __CIDRELLA_ROTATION_LIB_LOADED=1
 
 : "${DATA_DIR:=/var/lib/cidrella}"
 : "${INSTALL_LINK:=/opt/cidrella}"
-KEY_STATE_FILE="$DATA_DIR/.key-state.json"
+KEY_STATE_DIR="${CIDRELLA_KEY_STATE_DIR:-/etc/cidrella}"
+KEY_STATE_FILE="$KEY_STATE_DIR/key-state.json"
+LEGACY_KEY_STATE_FILE="$DATA_DIR/.key-state.json"
 
 # State variables populated by load_key_state. If the file doesn't exist
 # or lacks a field, the variable is empty, and callers fall back to the
@@ -55,16 +63,48 @@ _rotation_node() {
   return 1
 }
 
+# _key_state_trusted <path>
+#   True when <path> is not a link and belongs to the user running this (root
+#   for the updater), with no write for group or others.
+_key_state_trusted() {
+  local path="$1" owner mode
+  [ -L "$path" ] && return 1
+  [ -e "$path" ] || return 1
+  owner=$(stat -c '%u' "$path" 2>/dev/null) || return 1
+  mode=$(stat -c '%a' "$path" 2>/dev/null) || return 1
+  [ "$owner" = "$(id -u)" ] || return 1
+  # The group and other digits carry no write bit (2).
+  [ $(( 8#$mode & 8#022 )) -eq 0 ]
+}
+
+# _retire_legacy_key_state
+#   Removes the pre-0.7.0 state file from the data directory, unread (see the
+#   header). rm unlinks a link without following it.
+_retire_legacy_key_state() {
+  if [ -e "$LEGACY_KEY_STATE_FILE" ] || [ -L "$LEGACY_KEY_STATE_FILE" ]; then
+    warn "Ignoring $LEGACY_KEY_STATE_FILE: key state now lives in $KEY_STATE_FILE"
+    rm -f "$LEGACY_KEY_STATE_FILE" 2>/dev/null || true
+  fi
+}
+
 # load_key_state
 #   Reads $KEY_STATE_FILE if present. Populates KEY_STATE_* env vars.
 #   Missing file is not an error, callers fall through to shipped pubkeys.
+#   A file or directory that is not root's alone is not believed either.
 load_key_state() {
   KEY_STATE_MAX_SEEN=""
   KEY_STATE_PRIMARY=""
   KEY_STATE_BREAK_GLASS=""
   KEY_STATE_LAST_APPLIED=""
 
-  if [ ! -f "$KEY_STATE_FILE" ]; then
+  _retire_legacy_key_state
+
+  if [ ! -e "$KEY_STATE_FILE" ] && [ ! -L "$KEY_STATE_FILE" ]; then
+    return 0
+  fi
+  if ! _key_state_trusted "$KEY_STATE_DIR" || ! _key_state_trusted "$KEY_STATE_FILE" ||
+    [ ! -f "$KEY_STATE_FILE" ]; then
+    warn "$KEY_STATE_FILE is not root's alone; using shipped pubkeys"
     return 0
   fi
 
@@ -113,7 +153,18 @@ save_key_state() {
   local applied_at
   applied_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
-  mkdir -p "$(dirname "$KEY_STATE_FILE")" 2>/dev/null || true
+  # Root's directory, nobody else's: made 0700 here when missing, refused
+  # when it is a link or anyone else can write to it.
+  if [ ! -e "$KEY_STATE_DIR" ] && [ ! -L "$KEY_STATE_DIR" ]; then
+    (umask 077 && mkdir -p "$KEY_STATE_DIR") || {
+      err "Could not create $KEY_STATE_DIR"
+      return 1
+    }
+  fi
+  if ! _key_state_trusted "$KEY_STATE_DIR" || [ ! -d "$KEY_STATE_DIR" ]; then
+    err "$KEY_STATE_DIR must be a directory only root can write; key state not saved"
+    return 1
+  fi
 
   local node_bin
   node_bin=$(_rotation_node) || {
@@ -121,12 +172,13 @@ save_key_state() {
     return 1
   }
 
-  # The data directory is the service user's: anything could sit at the temp
-  # name. Remove it (rm never follows a link) and create it anew, refusing
-  # one that appears in between ('wx' is O_CREAT|O_EXCL), 0600 from the start.
-  # Where the file itself should live is SEC-070-09.
-  local tmp="${KEY_STATE_FILE}.tmp.$$"
-  rm -f "$tmp"
+  # mktemp makes a new 0600 file of its own name in root's directory; the
+  # state is written into it and renamed over the old one in one step.
+  local tmp
+  tmp=$(mktemp "$KEY_STATE_DIR/.key-state.XXXXXX") || {
+    err "Could not create a temporary file in $KEY_STATE_DIR"
+    return 1
+  }
   KEY_STATE_MAX="$max_seen" KEY_STATE_PRI="$primary" KEY_STATE_BG="$break_glass" \
   KEY_STATE_APPLIED="$applied_at" KEY_STATE_OUT="$tmp" "$node_bin" -e "
     const fs = require('fs');
@@ -136,16 +188,17 @@ save_key_state() {
       break_glass_pubkey: process.env.KEY_STATE_BG || null,
       last_rotation_applied_at: process.env.KEY_STATE_APPLIED,
     };
-    fs.writeFileSync(process.env.KEY_STATE_OUT, JSON.stringify(state, null, 2) + '\n', {
-      flag: 'wx',
-      mode: 0o600,
-    });
+    fs.writeFileSync(process.env.KEY_STATE_OUT, JSON.stringify(state, null, 2) + '\n');
   " || {
     rm -f "$tmp"
     err "Failed to write $KEY_STATE_FILE"
     return 1
   }
-  mv -f "$tmp" "$KEY_STATE_FILE"
+  mv -f "$tmp" "$KEY_STATE_FILE" || {
+    rm -f "$tmp"
+    err "Failed to write $KEY_STATE_FILE"
+    return 1
+  }
 
   KEY_STATE_MAX_SEEN="$max_seen"
   KEY_STATE_PRIMARY="$primary"

@@ -11,7 +11,6 @@ import { frameTcpMessage, extractTcpMessages, addEdns, removeOpt } from '../util
 import { extractEde, failureCause, FAILURE_CAUSES } from '../utils/dns-ede.js';
 import { createReservoir, quantileOfSorted } from '../utils/samples.js';
 import { loadCityTable, unloadCityTable, cityPlace } from '../utils/geo-cities.js';
-import { writeQueryLine, setQueryLogPath } from '../utils/query-log-writer.js';
 import { plainUdpQuery } from '../utils/plain-dns.js';
 import {
   GEOIP_CACHE_MAX,
@@ -47,20 +46,18 @@ export function configureProxyServer(next) {
 // Where it listens and forwards, worked out by the web app (it knows the
 // interfaces and the DNS backend): the LAN addresses and port, the backend's
 // internal port, whether the backend forwards a forward-unknown zone's
-// unknown names itself, the query log to write (or none), whether DNS is
+// unknown names itself, whether DNS is
 // switched off, and the GeoIP database file.
 let config = {
   listenAddresses: [],
   listenPort: 53,
   internalPort: 5353,
   forwardsUnknownItself: true,
-  queryLogPath: null,
   dnsOff: false,
   geoipDbPath: null,
 };
 export function setProxyConfig(next) {
   config = { ...config, ...next };
-  setQueryLogPath(config.queryLogPath);
 }
 export const proxyConfig = () => config;
 
@@ -335,11 +332,12 @@ function buildOptEcho(opt) {
   ];
 }
 
-// Every answered query, once: the analytics row and, for a DNS backend that
-// keeps no query log of its own, a line in its log (utils/query-log.js).
+// Every answered query, once, to the web app: the analytics row and, for a
+// DNS backend that keeps no query log of its own, a line in its log
+// (services/dns-proxy-sinks.js). The proxy writes no file: it runs as its own
+// user, with no write in the data directory but its own (SEC-070-06).
 function noteQuery(entry) {
   deps.queryRow(entry);
-  writeQueryLine(entry);
 }
 
 // DNSSEC validation produces three states for analytics: secure, insecure,

@@ -284,7 +284,7 @@ There are two things that can rotate: the **primary** signing key (the common ca
 - `issued_at`: ISO8601 UTC timestamp of when you signed the announcement. Informational; not used for enforcement.
 - `not_before`: ISO8601 UTC. Installs reject the announcement if `now < not_before`. Lets you sign today and cut in later (staged rollout) or defend against clock-skew-based early-apply attacks. Typically set equal to `issued_at`.
 - `rotation_target`: either `"primary"` or `"break-glass"`. Tells the install which trusted pubkey is being replaced. Everything else in the schema is interpreted in the context of this field.
-- `new_pubkey`: the base64 minisign pubkey (single line, no `untrusted comment:` header) that replaces the current trusted pubkey for `rotation_target`. Persisted in `/var/lib/cidrella/.key-state.json`.
+- `new_pubkey`: the base64 minisign pubkey (single line, no `untrusted comment:` header) that replaces the current trusted pubkey for `rotation_target`. Persisted in `/etc/cidrella/key-state.json`.
 - `revoked_pubkey`: the base64 pubkey being retired. Installs verify this matches their currently-trusted pubkey for `rotation_target` before accepting the replacement. This prevents an attacker with a leaked break-glass key from swapping in a rogue pubkey on an install whose trusted key has already rotated to something else.
 - `reason`: free-text. Goes into the audit log. Values like `planned rotation`, `emergency - key compromised`, `test`.
 
@@ -306,7 +306,7 @@ This is the routine case: scheduled hygiene or response to a primary-key comprom
 5. Upload both as release assets on the next signed release.
 6. Destroy the restored break-glass private key copy on the air-gapped machine (it lives only in the physical backups from then on).
 7. Update `scripts/cidrella.pub` and `install.sh`'s `MINISIGN_PUBKEY` constant on the dev machine to the new primary pubkey, so FUTURE FRESH INSTALLS land on the new key directly without needing to apply the announcement. Commit and include in the next release.
-8. Every already-installed CIDRella picks up the announcement on next `cidrella-update`, verifies it with its embedded break-glass pubkey, applies the primary-pubkey replacement, and persists the new state in `/var/lib/cidrella/.key-state.json`. No user action required on the CIDRella hosts.
+8. Every already-installed CIDRella picks up the announcement on next `cidrella-update`, verifies it with its embedded break-glass pubkey, applies the primary-pubkey replacement, and persists the new state in `/etc/cidrella/key-state.json`. No user action required on the CIDRella hosts.
 
 The break-glass key is unchanged throughout.
 
@@ -357,7 +357,7 @@ This is the stricter case. The break-glass key is effectively rotating *itself*,
 4. Copy the announcement + signature off the air-gapped machine.
 5. Upload as release assets alongside the release built in Part 1 (or on a later signed release, installs will pick it up on their next update regardless).
 6. **Destroy the outgoing break-glass private key** on the air-gapped machine. The printed/QR backups of the outgoing key should be kept for a retention window (6 months is a reasonable default) in case something goes wrong with the new key and you need to rollback the rotation, then destroyed too.
-7. Every existing install applies the announcement on its next `cidrella-update`, verifies the signature against its currently-embedded break-glass pubkey (which IS the outgoing one, so it matches), confirms `revoked_pubkey` equals that currently-trusted value, and replaces its trusted break-glass pubkey with the new one in `/var/lib/cidrella/.key-state.json`.
+7. Every existing install applies the announcement on its next `cidrella-update`, verifies the signature against its currently-embedded break-glass pubkey (which IS the outgoing one, so it matches), confirms `revoked_pubkey` equals that currently-trusted value, and replaces its trusted break-glass pubkey with the new one in `/etc/cidrella/key-state.json`.
 
 **After Part 2 completes on a given install**, the install trusts only the new break-glass key. The old break-glass private key cannot be used against it again, even if recovered.
 
@@ -370,19 +370,19 @@ This is the stricter case. The break-glass key is effectively rotating *itself*,
 
 ---
 
-This rotation code path **landed in v0.4.9**. At update time, `update.sh` (via `scripts/lib/rotation.sh`) walks the GitHub release asset list for any file matching `rotation-announcement-*.json`, downloads each with its `.minisig`, verifies the signature against the currently-trusted break-glass pubkey (from `/var/lib/cidrella/.key-state.json` if rotated, or from the shipped `scripts/cidrella-break-glass.pub` otherwise), sorts by `sequence_number` ascending, and applies each in order:
+This rotation code path **landed in v0.4.9**. At update time, `update.sh` (via `scripts/lib/rotation.sh`) walks the GitHub release asset list for any file matching `rotation-announcement-*.json`, downloads each with its `.minisig`, verifies the signature against the currently-trusted break-glass pubkey (from `/etc/cidrella/key-state.json` if rotated, or from the shipped `scripts/cidrella-break-glass.pub` otherwise), sorts by `sequence_number` ascending, and applies each in order:
 
 - Replay protection: `sequence_number <= max_seen_sequence_number` is silently skipped.
 - Time window: `not_before` in the future defers the announcement to a future update.
 - Revoked-pubkey sanity: the announcement's `revoked_pubkey` must match the current trusted pubkey for the `rotation_target`. Otherwise the announcement is either stale (replay) or aimed at a different install, and is rejected.
 - Signature failure: hard-fail the update with `verify fail reason=bad-signature` and refuse to proceed. This is the canary that would fire on an active supply-chain attack.
 
-The AFTER-rotation tarball signature verify in `update.sh` resolves the primary pubkey via `current_primary_pubkey_file`, which consults `.key-state.json` first and falls back to the shipped file. So the first release that rotates the primary key away from the shipped value will:
+The AFTER-rotation tarball signature verify in `update.sh` resolves the primary pubkey via `current_primary_pubkey_file`, which consults `/etc/cidrella/key-state.json` first and falls back to the shipped file. So the first release that rotates the primary key away from the shipped value will:
 1. Be signed by the NEW primary key
 2. Carry a `rotation-announcement-N.json` asset declaring the rotation
 3. On the install, `update.sh` applies the announcement BEFORE verifying the tarball
 4. The tarball verify then succeeds against the newly-trusted primary pubkey
-5. `.key-state.json` persists the new primary pubkey so subsequent updates continue working
+5. `/etc/cidrella/key-state.json` persists the new primary pubkey so subsequent updates continue working
 
 **Uploading announcements to a release**: during the ceremony (Case A or B above), you `minisign -S -s cidrella-break-glass.key -m rotation-announcement-N.json` on the air-gapped machine, copy both files off, and attach them as release assets on the NEXT signed release (or any later release, they persist as long as the assets stay uploaded). The build-release.sh pipeline doesn't currently know about rotation announcements; you attach them via `gh release upload vX.Y.Z rotation-announcement-N.json rotation-announcement-N.json.minisig` after publishing.
 

@@ -24,10 +24,23 @@ let settingStmt = null;
 let defaults = {};
 const cache = new Map();
 
-/** Open `file` read-only, closing any connection already open. */
+/**
+ * Open `file` read-only, closing any connection already open. Throws when it
+ * cannot be read: the proxy's account cannot make the -wal and -shm files
+ * (SEC-070-06), so after every connection closed a read fails until the web
+ * app opens the database again. Opening succeeds without reading, so a read
+ * here says whether the connection is any use; the caller tries again later.
+ */
 export function openProxyDb(file) {
   closeProxyDb();
-  db = new Database(file, { readonly: true, fileMustExist: true, timeout: 0 });
+  const opened = new Database(file, { readonly: true, fileMustExist: true, timeout: 0 });
+  try {
+    opened.prepare('SELECT 1 FROM sqlite_master LIMIT 1').get();
+  } catch (err) {
+    opened.close();
+    throw err;
+  }
+  db = opened;
   dbFile = file;
   return db;
 }
