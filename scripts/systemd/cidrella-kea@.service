@@ -48,6 +48,10 @@ CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_NET_RAW
 # itself, so unlike dnsmasq it runs as its account from the start and needs no
 # setuid capabilities.
 ProtectSystem=strict
+# It sees its own directory of the data directory and nothing else of it
+# (SEC-070-11): an empty, read-only /var/lib/cidrella with kea mounted in.
+TemporaryFileSystem=/var/lib/cidrella:ro
+BindPaths=/var/lib/cidrella/kea
 ReadWritePaths=/var/lib/cidrella/kea
 # Its own account keeps it out of group cidrella, which may reach the
 # privileged helper's socket (SEC-070-10); hidden here as well.

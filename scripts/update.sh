@@ -1594,6 +1594,13 @@ if [ -f "$TARGET_SLOT/scripts/lib/radvd-install.sh" ]; then
   fi
 fi
 
+# 0.7.0+: the data directory 0750, an ACL letting the DNS proxy and dnsmasq's
+# user through (SEC-070-11). After the daemons' units above, which show each
+# its own directory alone and take effect when the web app restarts them.
+if declare -F restrict_data_dir >/dev/null; then
+  restrict_data_dir || warn "Could not restrict the data directory; it keeps its mode"
+fi
+
 # Update sudoers if present
 if [ -f "$TARGET_SLOT/scripts/sudoers/cidrella" ]; then
   cp "$TARGET_SLOT/scripts/sudoers/cidrella" /etc/sudoers.d/cidrella

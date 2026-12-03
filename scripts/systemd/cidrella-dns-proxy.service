@@ -41,6 +41,11 @@ SuccessExitStatus=143 64
 ProtectSystem=strict
 ReadWritePaths=-/var/lib/cidrella/dns-proxy
 InaccessiblePaths=-/var/lib/cidrella/sync -/var/lib/cidrella/certs -/var/lib/cidrella/backups -/var/lib/cidrella/snapshots -/var/lib/cidrella/runtime -/run/cidrella-helper
+# And what it has no use for that is readable by name (SEC-070-11): the
+# daemons' directories, the stack switch's lease snapshots and the logs. A
+# file replaced by a rename later is seen again, so only directories and files
+# written in place are listed.
+InaccessiblePaths=-/var/lib/cidrella/dnsmasq -/var/lib/cidrella/kea -/var/lib/cidrella/pdns -/var/lib/cidrella/radvd -/var/lib/cidrella/handover -/var/lib/cidrella/anomaly -/var/lib/cidrella/blocklists -/var/lib/cidrella/events.jsonl -/var/lib/cidrella/update.log
 ProtectProc=invisible
 ProtectHome=true
 PrivateTmp=true

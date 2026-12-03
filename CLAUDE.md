@@ -213,7 +213,8 @@ Iterate locally; the test LXC is for release-upgrade validation, not day-to-day 
   update side), `ensure_service_user` in `scripts/lib/systemd-install.sh` (a system account for a unit;
   `prepare_daemon_access` and `restart_backends_on_boot` in `scripts/lib/data-dir.sh` give a
   DNS or DHCP daemon's account its group-shared directory and restart it once the web app has
-  the group;
+  the group, and `restrict_data_dir` there keeps the data directory 0750 with search by ACL
+  for the accounts outside group cidrella that pass through it;
   `install_polkit_rule` beside it swaps a polkit rule in whole, since polkit reloads on the first
   write), `as_service_user`, `write_data_file` and `append_data_file` in
   `scripts/lib/data-dir.sh` (every step a root script takes in `/var/lib/cidrella`: it runs as

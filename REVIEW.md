@@ -14,21 +14,23 @@ Entries under **Will not fix** are decided: the maintainer chose to leave them. 
 the behavior they describe is explained when someone runs into it. Do not raise or fix them
 again unless the maintainer reopens one.
 
-#### SEC-070-11: Every local account can read some files in the data directory
+#### SEC-070-12: In Docker the daemons can open world-readable files in `/data` by name
 
-**low**, confirmed on testerella while fixing SEC-070-10, 2026-12-03. `/var/lib/cidrella` (0755), `scripts/systemd/cidrella.service` (no `UMask=`)
+**low**, found while fixing SEC-070-11, 2026-12-03. `rootfs/etc/s6-overlay/scripts/init-data.sh`
 
-- **What happens:** An account outside group `cidrella`, the daemons' own included
-  (`cidrella-kea`, `cidrella-pdns`, `cidrella-radvd`), can read `update.log`, `events.jsonl`,
-  `releases-manifest.cache.json`, `snapshots/*/metadata.json`, `sync/identity.crt` and the
-  dnsmasq configs and leases. Nothing secret was found among them (the identity certificate is
-  public, its key is not readable), but the configs and leases name every host.
-- **Why:** The data directory is 0755 and the web app creates files under the default umask,
-  0022. dnsmasq on a native install reads its configs as its package's user, so they need the
-  world read; the rest does not.
-- **Fix:** Make the data directory 0750 (or 0711) and give dnsmasq's user its directory through
-  a group, as SEC-070-10 does for the other daemons; or hide the rest of the data directory from
-  the daemon units with `InaccessiblePaths=`, as the DNS proxy's unit does.
+- **What happens:** `/data` is 0750 now, and the DNS proxy and the four daemon accounts pass
+  through it by an ACL, search only. They cannot list it, but one that knows a name can read a
+  file the web app left world-readable there: `events.jsonl`, `releases-manifest.cache.json`,
+  `sync/identity.crt`, the other daemons' configs. Native installs hide these from the units
+  (`TemporaryFileSystem=`, `InaccessiblePaths=`); s6 has no such sandbox. The same holds
+  natively for dnsmasq's package user, which the installer's include mode lets through for a
+  host's own dnsmasq.
+- **Why:** The web app writes under the default umask, 0022, and the daemons need search on
+  `/data` to reach their own directories.
+- **Fix:** Run the web app under umask 0027 in Docker, now that each daemon reads its own
+  directory through its group, and give the DNS proxy `geoip/` through a group or an ACL (it
+  reads the database by name today). Then clear the world bits on what is already there in
+  `init-data.sh`.
 
 ---
 

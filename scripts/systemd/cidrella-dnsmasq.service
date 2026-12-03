@@ -75,6 +75,10 @@ ProtectSystem=strict
 # confirmed dnsmasq never writes outside its configured state dir, the
 # pidfile, lease file, and logfile all live under /var/lib/cidrella/dnsmasq.
 # Keep the writable surface as narrow as possible.
+# It sees its own directory of the data directory and nothing else of it
+# (SEC-070-11): an empty, read-only /var/lib/cidrella with dnsmasq mounted in.
+TemporaryFileSystem=/var/lib/cidrella:ro
+BindPaths=/var/lib/cidrella/dnsmasq
 ReadWritePaths=/var/lib/cidrella/dnsmasq
 ProtectHome=true
 PrivateTmp=true

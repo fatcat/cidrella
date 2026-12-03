@@ -291,6 +291,7 @@ ssh "$SSH_TARGET" "
   . ${INSTALL_DIR}/scripts/lib/data-dir.sh
   ensure_service_user cidrella-dns >/dev/null
   prepare_dns_proxy_access
+  restrict_data_dir
 "
 
 # Compare and update systemd units

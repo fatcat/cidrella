@@ -32,6 +32,10 @@ CapabilityBoundingSet=CAP_NET_RAW
 
 # Same sandbox as cidrella-kea@.service.
 ProtectSystem=strict
+# It sees its own directory of the data directory and nothing else of it
+# (SEC-070-11): an empty, read-only /var/lib/cidrella with radvd mounted in.
+TemporaryFileSystem=/var/lib/cidrella:ro
+BindPaths=/var/lib/cidrella/radvd
 ReadWritePaths=/var/lib/cidrella/radvd
 # Its own account keeps it out of group cidrella, which may reach the
 # privileged helper's socket (SEC-070-10); hidden here as well.

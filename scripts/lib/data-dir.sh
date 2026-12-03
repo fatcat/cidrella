@@ -95,6 +95,24 @@ restart_backends_on_boot() {
   done
 }
 
+# restrict_data_dir: the data directory 0750 (SEC-070-11), so an account
+# outside group cidrella reads nothing in it. Two that are not in the group
+# must still pass through it, and are let through by an ACL, search only: the
+# DNS proxy (cidrella-dns, to its directory and the database) and dnsmasq's
+# own user (`dnsmasq`, to dnsmasq/, which a host's dnsmasq reads in the
+# installer's include mode). The other daemons need none: each unit shows
+# them their own directory alone (TemporaryFileSystem=, BindPaths=). Without
+# setfacl, or on a filesystem without ACLs, the directory keeps its mode.
+restrict_data_dir() {
+  local data_dir="${DATA_DIR:-/var/lib/cidrella}" user
+  command -v setfacl >/dev/null 2>&1 || return 0
+  for user in cidrella-dns dnsmasq; do
+    id "$user" >/dev/null 2>&1 || continue
+    as_service_user setfacl -m "u:$user:x" -- "$data_dir" 2>/dev/null || return 0
+  done
+  as_service_user chmod 0750 "$data_dir"
+}
+
 # prepare_dns_proxy_access: what the DNS proxy needs to run as its own
 # account, cidrella-dns (SEC-070-06), which ensure_service_user made first.
 # The web app's account joins its group, to reach its socket. The proxy's

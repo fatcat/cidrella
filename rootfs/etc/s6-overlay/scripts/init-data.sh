@@ -123,4 +123,15 @@ if setfacl -m u:cidrella-dns:x /data 2>/dev/null; then
     fi
   done
 fi
+
+# /data 0750 (SEC-070-11): an account outside group cidrella reads nothing in
+# it. The DNS proxy and the daemons pass through it to their own directories
+# by an ACL, search only. A volume without ACLs keeps its mode.
+restrict=true
+for user in cidrella-dns cidrella-dnsmasq cidrella-pdns cidrella-kea cidrella-radvd; do
+  setfacl -m "u:$user:x" /data 2>/dev/null || restrict=false
+done
+if [ "$restrict" = true ]; then
+  chmod 0750 /data
+fi
 exit 0

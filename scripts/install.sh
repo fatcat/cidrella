@@ -764,7 +764,7 @@ emit_event systemd pass unit=cidrella-anomaly.service
 # answering while the web app restarts, under an account of its own: it parses
 # packets from the network, and may read the database and write its own
 # directory, nothing else of CIDRella's (SEC-070-06).
-if ! ensure_service_user cidrella-dns >/dev/null || ! prepare_dns_proxy_access; then
+if ! ensure_service_user cidrella-dns >/dev/null || ! prepare_dns_proxy_access || ! restrict_data_dir; then
   err "Could not set up the cidrella-dns account and its directory."
   emit_event systemd fail reason=dns-proxy-user
   exit 1

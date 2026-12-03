@@ -493,6 +493,13 @@ unset for the child).
   `backends/shared/daemon-dir.js`). Kea's `run/` is its own, 0750. In Docker
   the web app reloads and restarts them through s6 (`s6-svc`), which each run
   script lets group `cidrella` do (`s6-svperms`).
+  The data directory itself is 0750 (SEC-070-11, `restrict_data_dir` in
+  `scripts/lib/data-dir.sh`, `init-data.sh` in Docker): an ACL gives search
+  alone to the DNS proxy and dnsmasq's package user (and in Docker the daemon
+  accounts). Natively each daemon unit mounts an empty
+  `/var/lib/cidrella` with its own directory bound in
+  (`TemporaryFileSystem=`, `BindPaths=`), and the proxy's unit hides the
+  daemons' directories and the logs.
 - **Talking to it.** The web app's client (`utils/dns-proxy-client.js`)
   connects to `DATA_DIR/dns-proxy/dns-proxy.sock` (0660; the path must fit
   in 107 bytes) and sends one JSON object per line (`dns-proxy/protocol.js`).
