@@ -19,8 +19,6 @@ members that keep serving DNS and DHCP from a synced copy.
 
 ### Known issues
 
-- **Not yet run on two separate hosts.** Every check so far used two instances on one machine,
-  with no real DHCP server under a move.
 - A box that is already set up cannot become a member without a reinstall, unless it is a
   controller that was replaced. That includes a controller rolled back below 0.7.0: its members
   no longer know it. See docs/UPGRADE.md.
@@ -136,7 +134,8 @@ members that keep serving DNS and DHCP from a synced copy.
 - **PowerDNS, Kea and radvd run as accounts of their own.** They ran as `cidrella`, the group
   that may talk to the privileged helper, which can stop services and start an update; PowerDNS
   Recursor and Kea parse packets from the network. Now they run as `cidrella-pdns`,
-  `cidrella-kea` and `cidrella-radvd`, and in Docker dnsmasq runs as `cidrella-dnsmasq`. Each
+  `cidrella-kea` and `cidrella-radvd`, and in Docker dnsmasq runs as `cidrella-dnsmasq`.
+  Natively dnsmasq drops to the `dnsmasq` package's account rather than `nobody`. Each
   writes its own directory under `/var/lib/cidrella`, which the web app shares with it through
   its group. A daemon that is running restarts once, when the web app starts after the update.
   In Docker the web app has s6 reload and restart them, and the image no longer carries `sudo`.
@@ -168,6 +167,11 @@ members that keep serving DNS and DHCP from a synced copy.
 
 ### Changed
 
+- **The DHCP scope API refuses what it would never serve.** A scope on a network that is not
+  allocated is refused (`subnet_not_allocated`): it was stored and never reached the DHCP
+  server. `dns_servers` on an IPv4 scope is refused too: IPv4 DNS servers are option 6 in the
+  scope's options, and the field is the DHCPv6 one. Configuring a network now always renders
+  DHCP. The UI never sent either.
 - **A lease sync writes only what changed.** A DHCP lease keeps its row from one sync to the
   next, and a lease the server lists unchanged is not rewritten. Nothing looks different in the
   DHCP tables.

@@ -50,17 +50,32 @@ reload_systemd() {
   return 0
 }
 
-# install_logrotate_configs <dir>
+# install_logrotate_configs <dir> [target_dir]
 #   Installs every file in <dir> (a slot's scripts/logrotate) into
-#   /etc/logrotate.d under its own name, and says so. Nothing on a host
-#   without logrotate.
+#   <target_dir> (/etc/logrotate.d unless given) under its own name, mode
+#   0644, root's when run as root, and says so. Nothing when the target
+#   directory is missing: a host without logrotate. A config whose `su` line
+#   names an account or group the host lacks is skipped with a warning.
 install_logrotate_configs() {
   local dir="${1:?logrotate config dir required}" conf
-  [ -d /etc/logrotate.d ] || return 0
+  local target="${2:-/etc/logrotate.d}"
+  [ -d "$target" ] || return 0
+  local su_user su_group owner=()
+  [ "$(id -u)" = 0 ] && owner=(-o root -g root)
   for conf in "$dir"/*; do
     [ -f "$conf" ] || continue
-    install -m 0644 -o root -g root "$conf" "/etc/logrotate.d/$(basename "$conf")"
-    ok "Installed logrotate config (/etc/logrotate.d/$(basename "$conf"))"
+    # A `su` naming an account the host lacks fails every logrotate run, the
+    # other configs' included. Such a log has no daemon writing it here.
+    # A config without one leaves read at end of input, status 1: callers run
+    # under set -e, so that must not end them.
+    su_user="" su_group=""
+    read -r su_user su_group < <(sed -n 's/^[[:space:]]*su[[:space:]]\+//p' "$conf" | head -n 1) || true
+    if [ -n "$su_user" ] && { ! id "$su_user" >/dev/null 2>&1 || ! getent group "${su_group:-$su_user}" >/dev/null; }; then
+      warn "Skipped logrotate config $(basename "$conf"): no account ${su_user}:${su_group:-$su_user} on this host"
+      continue
+    fi
+    install -m 0644 "${owner[@]}" "$conf" "$target/$(basename "$conf")"
+    ok "Installed logrotate config ($target/$(basename "$conf"))"
   done
 }
 

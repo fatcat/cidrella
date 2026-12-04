@@ -764,6 +764,12 @@ emit_event systemd pass unit=cidrella-anomaly.service
 # answering while the web app restarts, under an account of its own: it parses
 # packets from the network, and may read the database and write its own
 # directory, nothing else of CIDRella's (SEC-070-06).
+# The account CIDRella's dnsmasq drops to (the unit's --user), which
+# restrict_data_dir lets into dnsmasq/. The dnsmasq package made it; a host
+# that had dnsmasq without it gets it here.
+if [ "$DNSMASQ_MODE" = "own" ] && ! ensure_service_user dnsmasq >/dev/null; then
+  warn "Could not create the dnsmasq account; cidrella-dnsmasq will not start until it exists"
+fi
 if ! ensure_service_user cidrella-dns >/dev/null || ! prepare_dns_proxy_access || ! restrict_data_dir; then
   err "Could not set up the cidrella-dns account and its directory."
   emit_event systemd fail reason=dns-proxy-user

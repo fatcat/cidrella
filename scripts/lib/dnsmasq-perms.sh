@@ -4,7 +4,8 @@
 # Source this file; do not execute it. Provides:
 #   - repair_dnsmasq_log_permissions <data-dir>
 #
-# dnsmasq writes its log after dropping to the `nobody` user. CIDRella tails
+# dnsmasq writes its log after dropping to the `dnsmasq` user (the unit's
+# --user; `nobody` before 0.7.0, dnsmasq's built-in default). CIDRella tails
 # that same log for Settings > Logging, passive liveness, and metrics. Keep
 # the file owned by dnsmasq's runtime user, but readable by the cidrella group.
 

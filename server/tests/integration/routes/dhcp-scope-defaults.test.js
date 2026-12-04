@@ -9,6 +9,8 @@
  *   - A new DHCPv4 scope starts with the Lease Time (51) default when it is
  *     marked Add to new scopes, else the default_lease_time setting.
  *   - Migration 091 turns the retired Use default rows into own values.
+ *   - A scope is added only on an allocated network, and Configure renders
+ *     DHCP every time; dns_servers is refused on an IPv4 scope.
  */
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import fs from 'fs';
@@ -330,5 +332,93 @@ describe('DHCPv4 list options', () => {
       expect((await served(scopeId))[code].value).toBe(value);
     }
     expect((await put(15, 'a.test,b.test')).status).toBe(400);
+  });
+});
+
+describe('a scope only on an allocated network (DHCP-SCOPE-UNALLOCATED-01)', () => {
+  it.each([
+    ['10.64.0.0/24', '10.64.0.100', '10.64.0.150'],
+    ['fd64::/64', 'fd64::100', 'fd64::150'],
+  ])('refuses one on unallocated %s, which would never be served', async (cidr, start, end) => {
+    const created = await request(app).post('/api/subnets').send({ cidr });
+    expect(created.status).toBe(201);
+    const type = db.prepare("SELECT id FROM range_types WHERE name = 'DHCP Scope'").get();
+    const range = db
+      .prepare(
+        'INSERT INTO ranges (subnet_id, range_type_id, start_ip, end_ip) VALUES (?, ?, ?, ?)',
+      )
+      .run(created.body.id, type.id, start, end);
+    const res = await request(app)
+      .post('/api/dhcp/scopes')
+      .send({ range_id: Number(range.lastInsertRowid), subnet_id: created.body.id });
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe('subnet_not_allocated');
+    expect(
+      db.prepare('SELECT COUNT(*) AS n FROM dhcp_scopes WHERE subnet_id = ?').get(created.body.id)
+        .n,
+    ).toBe(0);
+  });
+
+  it.each([['10.64.1.0/24'], ['fd64:1::/64']])(
+    'renders DHCP on every Configure of %s, a scope made with it or not',
+    async (cidr) => {
+      const { applyDhcp } = await import('../../../src/services/backend-apply.js');
+      const created = await request(app).post('/api/subnets').send({ cidr });
+      applyDhcp.mockClear();
+      const res = await request(app)
+        .post(`/api/subnets/${created.body.id}/configure`)
+        .send({ name: cidr, create_dhcp_scope: false, gateway_policy: 'none' });
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      await vi.waitFor(() => expect(applyDhcp).toHaveBeenCalled());
+    },
+  );
+});
+
+describe('the dns_servers column is DHCPv6 only (DHCP-SCOPE-V4-DNS-COLUMN-01)', () => {
+  it('refuses it on an IPv4 scope, create and edit, and serves option 6 from options', async () => {
+    const { subnetId, scopeId } = await network('10.65.0.0/24', { gateway_policy: 'none' });
+    const put = await request(app)
+      .put(`/api/dhcp/scopes/${scopeId}`)
+      .send({ dns_servers: '["10.65.0.53"]' });
+    expect(put.status).toBe(400);
+    expect(put.body.error).toContain('option 6');
+    expect(
+      db.prepare('SELECT dns_servers FROM dhcp_scopes WHERE id = ?').get(scopeId).dns_servers,
+    ).toBeNull();
+
+    const type = db.prepare("SELECT id FROM range_types WHERE name = 'DHCP Scope'").get();
+    const second = db
+      .prepare(
+        'INSERT INTO ranges (subnet_id, range_type_id, start_ip, end_ip) VALUES (?, ?, ?, ?)',
+      )
+      .run(subnetId, type.id, '10.65.0.200', '10.65.0.210');
+    const post = await request(app)
+      .post('/api/dhcp/scopes')
+      .send({
+        range_id: Number(second.lastInsertRowid),
+        subnet_id: subnetId,
+        dns_servers: '["10.65.0.53"]',
+      });
+    expect(post.status).toBe(400);
+    expect(post.body.error).toContain('option 6');
+
+    // Clearing it is still taken, and option 6 is set the way that is served.
+    const cleared = await request(app)
+      .put(`/api/dhcp/scopes/${scopeId}`)
+      .send({ dns_servers: null, options: [{ code: 6, value: '10.65.0.53' }] });
+    expect(cleared.status, JSON.stringify(cleared.body)).toBe(200);
+    expect((await served(scopeId))[6]?.value).toBe('10.65.0.53');
+  });
+
+  it('takes it on an IPv6 scope and serves it as option 23', async () => {
+    const { scopeId } = await network('fd65::/64', {
+      gateway_policy: 'first',
+      dhcp_v6_mode: 'stateful',
+    });
+    const put = await request(app)
+      .put(`/api/dhcp/scopes/${scopeId}`)
+      .send({ dns_servers: '["fd65::53"]' });
+    expect(put.status, JSON.stringify(put.body)).toBe(200);
+    expect((await served(scopeId))[23]?.value).toBe('fd65::53');
   });
 });

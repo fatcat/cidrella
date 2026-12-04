@@ -179,6 +179,14 @@ function defaultsBodyError(options, enabledDefaults, family) {
 // field to store, or { error } on failure. An address of the other family is
 // refused rather than stored: the config writer can only drop it, so the
 // option would read as set and never be served.
+// The dns_servers column is the DHCPv6 DNS servers option (23) only: an
+// IPv4 scope serves option 6 from its option rows, so a value there would be
+// stored and never served (DHCP-SCOPE-V4-DNS-COLUMN-01). Clearing it is fine.
+function v4DnsColumnRefusal(family, value) {
+  if (family !== 4 || value === undefined || value === null || value === '') return null;
+  return 'dns_servers applies to IPv6 scopes only. Set DNS servers on an IPv4 scope as option 6 in options.';
+}
+
 function parseIpList(jsonStr, fieldName, family) {
   let servers;
   try {
@@ -362,6 +370,15 @@ router.post('/scopes', requirePerm('dhcp:write'), (req, res) => {
   const subnet = db.prepare('SELECT * FROM subnets WHERE id = ?').get(subnet_id);
   if (!subnet) return res.status(404).json({ error: 'Subnet not found' });
   if (subnet.address_family === 6 && refuseIpv6Unless(res)) return;
+  // Only an allocated network's scopes are served (loadDhcpScopes), so a scope
+  // on any other would be stored and never reach the DHCP server
+  // (DHCP-SCOPE-UNALLOCATED-01).
+  if (subnet.status !== 'allocated') {
+    return res.status(400).json({
+      error: 'The network is not allocated. Configure it before adding a DHCP scope.',
+      code: 'subnet_not_allocated',
+    });
+  }
 
   const v6 = resolveV6Mode(subnet, v6_mode, subnet.address_family === 6 ? null : undefined);
   if (v6.error) return res.status(400).json({ error: v6.error });
@@ -390,6 +407,8 @@ router.post('/scopes', requirePerm('dhcp:write'), (req, res) => {
   }
 
   // Validate DNS servers
+  const v4DnsErr = v4DnsColumnRefusal(family, dns_servers);
+  if (v4DnsErr) return res.status(400).json({ error: v4DnsErr });
   let dnsServers = dns_servers;
   if (dns_servers) {
     const { error: dnsErr, json } = parseIpList(dns_servers, 'dns_servers', family);
@@ -510,6 +529,8 @@ router.put('/scopes/:id', requirePerm('dhcp:write'), (req, res) => {
     return;
   }
 
+  const v4DnsErr = v4DnsColumnRefusal(family, dns_servers);
+  if (v4DnsErr) return res.status(400).json({ error: v4DnsErr });
   let dnsServers = dns_servers;
   if (dns_servers !== undefined && dns_servers !== null) {
     const { error: dnsErr, json } = parseIpList(dns_servers, 'dns_servers', family);

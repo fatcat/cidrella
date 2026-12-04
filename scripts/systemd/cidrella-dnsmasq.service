@@ -17,7 +17,12 @@ ExecStartPre=/usr/bin/chgrp cidrella /var/lib/cidrella/dnsmasq/dnsmasq.log
 # writes it), and without CAP_FOWNER root may chgrp it (CAP_CHOWN) but not
 # chmod it, which failed on every start.
 ExecStartPre=-+/bin/chmod 0640 /var/lib/cidrella/dnsmasq/dnsmasq.log
-ExecStart=/usr/sbin/dnsmasq --keep-in-foreground --conf-file=/var/lib/cidrella/dnsmasq/dnsmasq.conf
+# --user: dnsmasq drops to the dnsmasq package's account, named here because
+# its built-in default is nobody. Nothing in the data directory is readable by
+# other accounts (SEC-070-11, SEC-070-12); this one reads dnsmasq/ by an ACL
+# (restrict_data_dir in scripts/lib/data-dir.sh), the same one a host's own
+# dnsmasq runs as in the installer's include mode.
+ExecStart=/usr/sbin/dnsmasq --keep-in-foreground --user=dnsmasq --conf-file=/var/lib/cidrella/dnsmasq/dnsmasq.conf
 # ExecReload added in v0.4.11 so the cidrella server can reload dnsmasq via
 # `systemctl reload cidrella-dnsmasq` (gated by polkit) instead of going
 # through the sudo+setuid `cidrella-dnsmasq-hup` wrapper, which is broken
@@ -65,10 +70,9 @@ CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_NET_RAW CAP_NET_ADMIN CAP_SETUID 
 # defense-in-depth on top of dnsmasq's own internal drop-to-nobody.
 #
 # User= is intentionally NOT set. Letting dnsmasq manage its own privilege
-# drop (via its built-in --user flag or the `user=` directive in
-# dnsmasq.conf) is the well-tested path, setting User=cidrella in systemd
-# would cause dnsmasq's internal drop to fail because it already runs as
-# a non-root user.
+# drop (its --user flag on ExecStart above) is the well-tested path; setting
+# User= in systemd would cause dnsmasq's internal drop to fail because it
+# already runs as a non-root user.
 ProtectSystem=strict
 # Only the dnsmasq state directory needs to be writable. An earlier draft
 # also included /run as a defensive hedge, but testerella validation

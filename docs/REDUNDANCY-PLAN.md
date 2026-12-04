@@ -1,7 +1,8 @@
 # Controller and members: redundant CIDRella instances
 
 Status: design accepted 2026-11-11, target 0.7.0. Phases 0 to 7 are done on `dev/0.7.0`
-(2026-11-22). Not yet run on two separate hosts. Phase 7 decided that the instance list, the
+(2026-11-22), and run on two separate hosts: on dnsmasq 2026-11-22, on both stacks
+2026-12-04. Phase 7 decided that the instance list, the
 epoch and the DHCP assignment belong to the running estate, not to a backup: a restore keeps
 the box's present ones (`sync/restore.js`), and a dead controller is recovered by promoting a
 member. Phase 6 (promotion) differs from section 7 in these ways:

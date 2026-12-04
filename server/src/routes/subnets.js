@@ -1983,9 +1983,9 @@ router.post(
       },
     });
 
-    if (create_dhcp_scope) {
-      req.afterCommit('regenerate_dhcp');
-    }
+    // Every Configure: a scope added before the network was allocated is
+    // served only once it is (DHCP-SCOPE-UNALLOCATED-01). The hook is idempotent.
+    req.afterCommit('regenerate_dhcp');
     // Forward/reverse zones may have been created, always regen DNS after configure
     req.afterCommit('regenerate_dns');
 

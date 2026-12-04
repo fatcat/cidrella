@@ -7,7 +7,13 @@
 # CIDRella's DNS proxy: as busy as dnsmasq.log with log-queries. copytruncate,
 # because the daemons and CIDRella hold it open for append.
 
+# su: pdns/ is shared with the daemons' account through its group, so it is
+# group-writable (SEC-070-10), and logrotate refuses to rotate in such a
+# directory as root. It rotates as the web app's account, which owns pdns/
+# and is in that group. install_logrotate_configs skips this file on a host
+# without the account.
 /var/lib/cidrella/pdns/pdns.log {
+    su cidrella cidrella-pdns
     size 50M
     rotate 7
     compress

@@ -82,7 +82,6 @@ takes or restores backups, the fixes from the review of phase 6, `docs/UPGRADE.m
   works on any box; only the replaced controller's panel shows it).
 - The Restarting line on the Instances page has no timeout, and a controller on another page
   learns it is frozen or replaced only on the next features read (60 s).
-- Not run on two real hosts: the local check used two processes on one machine.
 - A box that is already set up cannot become a member without a reinstall: first-run Join
   needs a new box and Rejoin needs a replaced controller. Offering Rejoin's path to a controller
   with no members would cover a controller rolled back below 0.7.0 and a standalone box that is

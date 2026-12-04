@@ -1333,14 +1333,6 @@ if [ -f "$TARGET_SLOT/scripts/cidrella-reset-web-ports" ]; then
   ok "Installed /usr/local/bin/cidrella-reset-web-ports wrapper"
 fi
 
-# logrotate configs: dnsmasq.log since v0.4.15, pdns.log since v0.5.3.
-# install.sh adds them on fresh installs; the upgrade path needs them too so
-# existing hosts (e.g. the v0.4.14 to v0.4.15 production hop) pick up log
-# rotation instead of growing the logs without bound.
-if [ -d "$TARGET_SLOT/scripts/logrotate" ]; then
-  install_logrotate_configs "$TARGET_SLOT/scripts/logrotate"
-fi
-
 # Repair existing dnsmasq log permissions so the cidrella service can tail
 # logs for the live viewer, passive liveness, and metrics after upgrade.
 if [ -f "$TARGET_SLOT/scripts/lib/dnsmasq-perms.sh" ]; then
@@ -1544,12 +1536,25 @@ if [ -f "$TARGET_SLOT/scripts/systemd/cidrella-helper.service" ]; then
   systemctl enable cidrella-helper 2>/dev/null || warn "Could not enable cidrella-helper (non-fatal)"
 fi
 # cidrella-dnsmasq.service is refreshed (v0.5.3 added its start condition,
-# which keeps it down while the PowerDNS + Kea stack serves) but never
-# restarted: dnsmasq keeps running. Only where it is ours (install.sh's
+# which keeps it down while the PowerDNS + Kea stack serves) but not
+# restarted here: dnsmasq keeps running. Only where it is ours (install.sh's
 # "own" mode installed it).
+#
+# 0.7.0 names the account dnsmasq drops to (--user=dnsmasq), since nothing in
+# the data directory is readable by its built-in default, nobody, any more
+# (SEC-070-11, SEC-070-12). The account is the dnsmasq package's, made here
+# if a host lacks it. A running dnsmasq still holds nobody and can no longer
+# read its names and reservations, so the web app restarts it once when it
+# starts (the boot restart marker), as it does the other daemons.
 if [ -f "$TARGET_SLOT/scripts/systemd/cidrella-dnsmasq.service" ] && [ -f /etc/systemd/system/cidrella-dnsmasq.service ]; then
+  if grep -q -- '--user=dnsmasq' "$TARGET_SLOT/scripts/systemd/cidrella-dnsmasq.service" &&
+    ! ensure_service_user dnsmasq >/dev/null; then
+    warn "Could not create the dnsmasq account; cidrella-dnsmasq will not start until it exists"
+  fi
   if [ "$(install_systemd_unit "$TARGET_SLOT/scripts/systemd/cidrella-dnsmasq.service" /etc/systemd/system/cidrella-dnsmasq.service)" = "changed" ]; then
     emit_event switchover pass unit=cidrella-dnsmasq.service
+    systemctl daemon-reload 2>/dev/null || true
+    restart_backends_on_boot cidrella-dnsmasq || warn "Could not mark dnsmasq for a restart; restart cidrella-dnsmasq by hand"
   fi
 fi
 
@@ -1614,6 +1619,15 @@ if [ -f "$TARGET_SLOT/scripts/lib/radvd-install.sh" ]; then
     warn "radvd could not be installed; the PowerDNS + Kea stack cannot be selected"
     emit_event switchover warn radvd=install-failed
   fi
+fi
+
+# logrotate configs: dnsmasq.log since v0.4.15, pdns.log since v0.5.3.
+# install.sh adds them on fresh installs; the upgrade path needs them too so
+# existing hosts (e.g. the v0.4.14 to v0.4.15 production hop) pick up log
+# rotation instead of growing the logs without bound. After the daemon
+# installs above: pdns.log rotates as an account install_pdns makes.
+if [ -d "$TARGET_SLOT/scripts/logrotate" ]; then
+  install_logrotate_configs "$TARGET_SLOT/scripts/logrotate"
 fi
 
 # 0.7.0+: the data directory 0750, an ACL letting the DNS proxy and dnsmasq's

@@ -822,7 +822,21 @@ After either one:
 ### An old controller that comes back
 
 A controller that was replaced by **Promote this instance** learns it when the new
-controller, or a member that follows it, reaches it. From then on:
+controller, or a member that follows it, reaches it. It does not step down by itself: an
+instance saying it took over proves nothing, so the old controller asks you. Until you
+decide it stays the controller, takes changes and keeps serving DHCP if it did, and its
+Instances page says the other instance **says it took over** and was not handed the role.
+The new controller's page says the old one is back and has not accepted the takeover.
+
+On the old controller's Instances page:
+
+- **Step down** if an administrator promoted the other instance while this one was off or
+  cut off. It asks you to type the instance's name.
+- **Remove** the other instance **and stay the controller** if nobody promoted it: an
+  instance that says so on its own may be compromised. Move DHCP away from it first if it
+  serves DHCP.
+
+After **Step down**:
 
 - It takes no changes and stops serving DHCP. It keeps answering DNS from what it has,
   which is out of date.
