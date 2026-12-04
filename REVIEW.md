@@ -14,6 +14,21 @@ Entries under **Will not fix** are decided: the maintainer chose to leave them. 
 the behavior they describe is explained when someone runs into it. Do not raise or fix them
 again unless the maintainer reopens one.
 
+#### ROLLBACK-01: `cidrella-rollback` reports success while a DNS or DHCP daemon fails
+
+**low**, confirmed on a throwaway LXC, 2026-12-04. `scripts/rollback.sh` (the health wait after
+`systemctl start cidrella`)
+
+- **What happens:** Rolling back from pre.2 into 0.7.0-pre.4 with pre.4's own script left Kea
+  crashlooping (`Unable to open PID file`, fixed in the same change) while the rollback printed
+  "Rollback complete". `/api/health` answers 200 whatever the daemons do.
+- **Why:** Success is the web app answering healthy. Nothing looks at the daemons of the stack
+  that serves.
+- **Fix:** After the health wait, read `runtime/backend-stack` and check that the stack's units
+  (`cidrella-dnsmasq`, or `cidrella-pdns-auth`, `cidrella-pdns-recursor`, `cidrella-kea@dhcp4`
+  when DHCP is on, and `cidrella-radvd` when it advertises) are active and not restarting; warn
+  and exit nonzero otherwise. `/api/health/deep` may already say this, and could be read instead.
+
 ---
 
 ## Will not fix

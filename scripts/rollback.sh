@@ -288,9 +288,12 @@ fi
 # The same for the DNS and DHCP daemons' units: 0.7.0 runs PowerDNS, Kea and
 # radvd as accounts of their own (SEC-070-10), and a release from before it
 # runs them as cidrella. The service user stays in their groups, so the files
-# they made stay usable. Kea's run/ is cidrella-kea's own, 0750, where a Kea
-# running as cidrella could not write its pid: removed, the restored unit
-# makes it again (rm never follows a link it is given).
+# they made stay usable. Kea's run/ is 0750 and its account's own, so the Kea
+# the restored unit runs (cidrella-kea from 0.7.0, cidrella before) cannot
+# write its pid into one the other made: removed then, and the restored
+# unit makes it again (rm never follows a link it is given). Either way: a
+# release before 0.7.0 makes it again as cidrella, and rolling back into
+# 0.7.0 from one finds it so.
 _daemon_units_restored=()
 for _unit in cidrella-pdns-auth.service cidrella-pdns-recursor.service cidrella-kea@.service cidrella-radvd.service; do
   _src="$INACTIVE_SLOT/scripts/systemd/$_unit"
@@ -300,9 +303,10 @@ for _unit in cidrella-pdns-auth.service cidrella-pdns-recursor.service cidrella-
       _daemon_units_restored+=("$_unit")
   fi
 done
-if [ ${#_daemon_units_restored[@]} -gt 0 ] && ! grep -q '^User=cidrella-kea' "$INACTIVE_SLOT/scripts/systemd/cidrella-kea@.service" 2>/dev/null; then
+if [ ${#_daemon_units_restored[@]} -gt 0 ]; then
+  _kea_user=$(sed -n 's/^User=//p' "$INACTIVE_SLOT/scripts/systemd/cidrella-kea@.service" 2>/dev/null | head -n 1)
   _kea_run="${DATA_DIR:-/var/lib/cidrella}/kea/run"
-  if [ -d "$_kea_run" ] && [ ! -L "$_kea_run" ] && [ "$(stat -c %U "$_kea_run")" = cidrella-kea ]; then
+  if [ -d "$_kea_run" ] && [ ! -L "$_kea_run" ] && [ "$(stat -c %U "$_kea_run")" != "${_kea_user:-cidrella}" ]; then
     rm -rf -- "$_kea_run"
   fi
 fi

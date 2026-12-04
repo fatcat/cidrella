@@ -175,7 +175,8 @@ members that keep serving DNS and DHCP from a synced copy.
   release's rollback, but one from before 0.7.0 cannot undo the daemons' new accounts, and on the
   PowerDNS + Kea stack the release it restored came up in Safe Mode. Updating from such a
   release now installs 0.7.0's rollback, which puts the old daemon units back; the old one stays
-  as `cidrella-rollback.prev`.
+  as `cidrella-rollback.prev`. Rolling back into 0.7.0 again works too: Kea gets back a run
+  directory it can write to.
 - **`cidrella-rollback` reports success only when the restored release answers healthy.** It
   used to count an active service as success, Safe Mode included. It now waits up to a minute
   for `/api/health` and fails otherwise.
