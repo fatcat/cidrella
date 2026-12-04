@@ -245,7 +245,8 @@ sudo cidrella-rollback --list
 3. Swaps the `/opt/cidrella` symlink back to the previous slot
 4. `systemctl daemon-reload` and restarts `cidrella.service`
 5. Waits up to 60 seconds for `/api/health` to answer 200 (Safe Mode answers 503)
-6. Reports success, or fails if the restored release does not answer healthy
+6. Watches the DNS and DHCP daemons of the stack that serves for 15 seconds
+7. Reports success, or fails if the restored release does not answer healthy or a daemon is failing or being restarted
 
 `cidrella-dnsmasq.service` is not touched. DNS/DHCP stay up during rollback.
 

@@ -414,6 +414,38 @@ if [ "$HEALTHY" = true ]; then
     systemctl reset-failed cidrella-anomaly 2>/dev/null || true
     systemctl start cidrella-anomaly 2>/dev/null || warn "cidrella-anomaly did not start; see journalctl -u cidrella-anomaly"
   fi
+  # The DNS and DHCP daemons of the stack that serves now: the web app
+  # answering says nothing of them (ROLLBACK-01). Watched for longer than
+  # their RestartSec (3 s), so a crashloop shows: failed, waiting to restart,
+  # or restarted by systemd in the meantime. One the restored release does
+  # not run stays inactive and is left out.
+  info "Checking the DNS and DHCP daemons..."
+  case "$(head -n 1 "$STACK_FILE" 2>/dev/null || true)" in
+    pdns-kea) _daemons=(cidrella-pdns-auth cidrella-pdns-recursor cidrella-kea@dhcp4 cidrella-kea@dhcp6 cidrella-radvd) ;;
+    *) _daemons=(cidrella-dnsmasq) ;;
+  esac
+  unit_restarts() { systemctl show -p NRestarts --value "$1.service" 2>/dev/null || echo 0; }
+  declare -A _restarts_before=() _failing=()
+  for _unit in "${_daemons[@]}"; do _restarts_before[$_unit]=$(unit_restarts "$_unit"); done
+  for _ in $(seq 1 15); do
+    for _unit in "${_daemons[@]}"; do
+      case "$(systemctl show -p ActiveState -p SubState --value "$_unit.service" 2>/dev/null | paste -sd/)" in
+        failed/* | */auto-restart) _failing[$_unit]=1 ;;
+      esac
+    done
+    sleep 1
+  done
+  FAILING_DAEMONS=()
+  for _unit in "${_daemons[@]}"; do
+    [ "$(unit_restarts "$_unit")" = "${_restarts_before[$_unit]}" ] || _failing[$_unit]=1
+    [ -z "${_failing[$_unit]:-}" ] || FAILING_DAEMONS+=("$_unit")
+  done
+  if [ ${#FAILING_DAEMONS[@]} -gt 0 ]; then
+    err "Rolled back to v${INACTIVE_VERSION}, and it answers, but a DNS or DHCP daemon is failing: ${FAILING_DAEMONS[*]}"
+    for _unit in "${FAILING_DAEMONS[@]}"; do err "Check: journalctl -u $_unit -n 50"; done
+    emit_event rollback end result=daemon-failing "restored_version=$INACTIVE_VERSION" "units=${FAILING_DAEMONS[*]}"
+    exit 1
+  fi
   echo ""
   ok "Rollback complete. CIDRella v${INACTIVE_VERSION} is running."
   echo ""

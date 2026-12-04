@@ -179,7 +179,8 @@ members that keep serving DNS and DHCP from a synced copy.
   directory it can write to.
 - **`cidrella-rollback` reports success only when the restored release answers healthy.** It
   used to count an active service as success, Safe Mode included. It now waits up to a minute
-  for `/api/health` and fails otherwise.
+  for `/api/health`, then watches the serving stack's DNS and DHCP daemons for 15 seconds, and
+  fails, naming the daemon, if one is failing or being restarted.
 
 ### Developer notes
 
