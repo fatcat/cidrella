@@ -24,6 +24,9 @@ cd / 2>/dev/null || true
 # This script is copied from the CURRENTLY RUNNING version into
 # /usr/local/bin/ at the start of every update, so it's always
 # the last known-good rollback logic even if the new update fails.
+# The exception is an update from a release older than 0.7.0,
+# which cannot undo 0.7.0's daemon accounts: the new release's
+# copy is installed then (update.sh, SEC-070-10).
 # ═══════════════════════════════════════════════════════════
 
 INSTALL_LINK="/opt/cidrella"
@@ -362,16 +365,45 @@ if ! systemctl start cidrella; then
   warn "systemctl start returned non-zero, checking service state below"
 fi
 
-# Wait for service to come up
+# Wait for the service to answer. Active is not enough: a release that cannot
+# start its server falls back to Safe Mode, which keeps the unit active and
+# answers /api/health with 503. The ports are whatever the main process
+# listens on (Safe Mode takes the same ones), read from ss rather than worked
+# out, since this script runs without the release's code. Any process in the
+# unit counts: the launcher serves Safe Mode, its child the real server.
+web_ports() {
+  local cg pids
+  cg=$(systemctl show -p ControlGroup --value cidrella 2>/dev/null || true)
+  [ -n "$cg" ] && [ -r "/sys/fs/cgroup$cg/cgroup.procs" ] || return 0
+  pids=$(paste -sd'|' "/sys/fs/cgroup$cg/cgroup.procs")
+  [ -n "$pids" ] || return 0
+  ss -tlnpH 2>/dev/null | grep -E "pid=($pids)," | awk '{print $4}' | sed 's/.*://' | sort -u
+}
+answers_healthy() {
+  local port
+  for port in $(web_ports); do
+    [ "$(curl -sk -o /dev/null -m 3 -w '%{http_code}' "https://127.0.0.1:$port/api/health" 2>/dev/null)" = 200 ] && return 0
+  done
+  return 1
+}
 info "Waiting for service to start..."
-for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
-  if systemctl is-active --quiet cidrella; then
+HEALTHY=false
+for _ in $(seq 1 60); do
+  if systemctl is-active --quiet cidrella && answers_healthy; then
+    HEALTHY=true
     break
   fi
   sleep 1
 done
 
-if systemctl is-active --quiet cidrella; then
+if [ "$HEALTHY" != true ] && systemctl is-active --quiet cidrella; then
+  err "CIDRella v${INACTIVE_VERSION} started but does not answer healthy: it may be in Safe Mode."
+  err "Check: journalctl -u cidrella -n 50"
+  emit_event rollback end result=unhealthy "restored_version=$INACTIVE_VERSION"
+  exit 1
+fi
+
+if [ "$HEALTHY" = true ]; then
   # PartOf= stopped it along with cidrella, and starting cidrella does not bring
   # it back. Not fatal: DNS, DHCP and the web app are up without it.
   if systemctl is-enabled --quiet cidrella-anomaly 2>/dev/null; then

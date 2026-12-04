@@ -1254,9 +1254,31 @@ emit_event snapshot pass "dir=$SNAPSHOT_DIR"
 # ─── Install standalone rollback script ─────────────────
 # Copy the rollback script from the CURRENT (running) version, not the new one.
 # This ensures the rollback script is always known-good code.
-if [ -f "$ACTIVE_SLOT/scripts/rollback.sh" ]; then
+#
+# Except across 0.7.0. It runs the DNS and DHCP daemons as accounts of their
+# own (SEC-070-10), and a release from before it cannot undo that: its
+# rollback leaves 0.7.0's daemon units in place, and on the PowerDNS + Kea
+# stack the restored web app cannot prepare Kea and comes up in Safe Mode.
+# Leaving such a release, the new one's rollback is installed, which puts
+# the old units back; the running release's stays as cidrella-rollback.prev.
+ROLLBACK_FROM="$ACTIVE_SLOT"
+if [ -f "$TARGET_SLOT/scripts/rollback.sh" ] && [ "$CURRENT_VERSION" != unknown ] &&
+  semver_lt "$CURRENT_VERSION" 0.7.0 && bash -n "$TARGET_SLOT/scripts/rollback.sh"; then
+  ROLLBACK_FROM="$TARGET_SLOT"
+fi
+if [ "$ROLLBACK_FROM" = "$TARGET_SLOT" ]; then
+  if [ -f "$ACTIVE_SLOT/scripts/rollback.sh" ]; then
+    cp "$ACTIVE_SLOT/scripts/rollback.sh" /usr/local/bin/cidrella-rollback.prev
+    chmod +x /usr/local/bin/cidrella-rollback.prev
+  fi
+  cp "$TARGET_SLOT/scripts/rollback.sh" /usr/local/bin/cidrella-rollback
+  chmod +x /usr/local/bin/cidrella-rollback
+  ok "Rollback script installed from v${NEW_VERSION}: v${CURRENT_VERSION}'s cannot undo the daemon accounts"
+elif [ -f "$ACTIVE_SLOT/scripts/rollback.sh" ]; then
   cp "$ACTIVE_SLOT/scripts/rollback.sh" /usr/local/bin/cidrella-rollback
   chmod +x /usr/local/bin/cidrella-rollback
+  # The one kept when leaving a pre-0.7.0 release rolls back to nothing now.
+  rm -f /usr/local/bin/cidrella-rollback.prev
   ok "Rollback script installed at /usr/local/bin/cidrella-rollback"
 else
   # First time upgrading to a version that has rollback.sh, use the new one

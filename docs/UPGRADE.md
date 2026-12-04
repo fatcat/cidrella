@@ -236,7 +236,7 @@ Preview without doing anything:
 sudo cidrella-rollback --list
 ```
 
-`cidrella-rollback` is a standalone bash script installed at `/usr/local/bin/cidrella-rollback`. It does **not** depend on CIDRella's Node.js code, DNS resolution, or network access. The script is copied from the currently running version **before** each update, so the rollback script is always the last known-good logic, not the new version's logic.
+`cidrella-rollback` is a standalone bash script installed at `/usr/local/bin/cidrella-rollback`. It does **not** depend on CIDRella's Node.js code, DNS resolution, or network access. The script is copied from the currently running version **before** each update, so the rollback script is always the last known-good logic, not the new version's logic. The one exception is an update from a release older than 0.7.0: that release's rollback cannot undo the DNS and DHCP daemons' accounts 0.7.0 adds, so 0.7.0's is installed instead (after a syntax check), and the old one is kept as `cidrella-rollback.prev`.
 
 ### What rollback does
 
@@ -244,8 +244,8 @@ sudo cidrella-rollback --list
 2. Restores `cidrella.db`, `cidrella.db-wal`, `cidrella.db-shm`, and `analytics.duckdb` from `/var/lib/cidrella/snapshots/pre-update/`
 3. Swaps the `/opt/cidrella` symlink back to the previous slot
 4. `systemctl daemon-reload` and restarts `cidrella.service`
-5. Waits up to 15 seconds for the service to come up
-6. Reports success or failure
+5. Waits up to 60 seconds for `/api/health` to answer 200 (Safe Mode answers 503)
+6. Reports success, or fails if the restored release does not answer healthy
 
 `cidrella-dnsmasq.service` is not touched. DNS/DHCP stay up during rollback.
 

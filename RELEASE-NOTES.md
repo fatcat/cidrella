@@ -171,6 +171,14 @@ members that keep serving DNS and DHCP from a synced copy.
 - **A lease sync writes only what changed.** A DHCP lease keeps its row from one sync to the
   next, and a lease the server lists unchanged is not rewritten. Nothing looks different in the
   DHCP tables.
+- **`cidrella-rollback` can take you back below 0.7.0.** An update normally keeps the running
+  release's rollback, but one from before 0.7.0 cannot undo the daemons' new accounts, and on the
+  PowerDNS + Kea stack the release it restored came up in Safe Mode. Updating from such a
+  release now installs 0.7.0's rollback, which puts the old daemon units back; the old one stays
+  as `cidrella-rollback.prev`.
+- **`cidrella-rollback` reports success only when the restored release answers healthy.** It
+  used to count an active service as success, Safe Mode included. It now waits up to a minute
+  for `/api/health` and fails otherwise.
 
 ### Developer notes
 
