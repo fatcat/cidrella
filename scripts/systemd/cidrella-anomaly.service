@@ -8,6 +8,8 @@ PartOf=cidrella.service
 Type=simple
 User=cidrella
 Group=cidrella
+# Nothing it writes is readable by other accounts (SEC-070-12).
+UMask=0027
 WorkingDirectory=/opt/cidrella/server/anomaly
 ExecStart=/usr/bin/python3 /opt/cidrella/server/anomaly/anomaly_detector.py
 Environment=DATA_DIR=/var/lib/cidrella

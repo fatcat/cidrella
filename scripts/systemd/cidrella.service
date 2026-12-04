@@ -14,6 +14,10 @@ StartLimitBurst=5
 Type=simple
 User=cidrella
 Group=cidrella
+# Nothing it writes is readable by other accounts (SEC-070-12): the daemons
+# read their own directories through their groups, and the DNS proxy and
+# dnsmasq's user what they need through ACLs (restrict_data_dir).
+UMask=0027
 WorkingDirectory=/opt/cidrella
 ExecStart=/usr/local/bin/cidrella-node server/src/launcher.js
 Environment=DATA_DIR=/var/lib/cidrella

@@ -133,5 +133,19 @@ for user in cidrella-dns cidrella-dnsmasq cidrella-pdns cidrella-kea cidrella-ra
 done
 if [ "$restrict" = true ]; then
   chmod 0750 /data
+  # Search lets those accounts open a file they know the name of, so nothing
+  # in /data stays readable by other accounts (SEC-070-12): the web app
+  # writes under umask 027 (node-app), and what an older release left is
+  # cleared here. The proxy reads the GeoIP database by an ACL, a default one
+  # for the file the web app downloads again later.
+  # Made here when missing, so the database downloaded later takes the ACL.
+  if [ ! -d /data/geoip ]; then
+    mkdir /data/geoip && chown "$PUID:$PGID" /data/geoip
+  fi
+  if [ -d /data/geoip ] && [ ! -L /data/geoip ]; then
+    find /data/geoip -type d -exec setfacl -m u:cidrella-dns:rx -m d:u:cidrella-dns:rX -m d:o::- {} +
+    find /data/geoip -type f -exec setfacl -m u:cidrella-dns:r {} +
+  fi
+  find /data -xdev ! -type l -perm /o=rwx -exec chmod o-rwx {} +
 fi
 exit 0

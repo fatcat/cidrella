@@ -145,7 +145,10 @@ members that keep serving DNS and DHCP from a synced copy.
   configs and leases. It is 0750 now, and only the DNS proxy and dnsmasq's own user are let
   through, by an ACL, to what they use. On a native install each DNS and DHCP daemon sees its
   own directory and nothing else of it, and the DNS proxy no longer sees the daemons'
-  directories or the logs. On a filesystem without ACLs the directory keeps its mode.
+  directories or the logs. Nothing in it is readable by other accounts either: the web app
+  and the updater write under umask 0027, files older releases left are cleared, and the
+  DNS proxy and dnsmasq's user read the GeoIP database and dnsmasq's files through ACLs. On a
+  filesystem without ACLs the directory keeps its mode.
 - **DHCP clients are given only a member's own DNS address.** A member reports the addresses
   it answers DNS on, and DHCP clients are given them. Now the controller keeps one only when it
   is in a network CIDRella manages or is the member's own address, and a member can change its

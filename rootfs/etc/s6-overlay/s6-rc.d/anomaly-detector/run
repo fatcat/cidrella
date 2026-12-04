@@ -1,3 +1,4 @@
 #!/command/execlineb -P
+umask 027
 s6-setuidgid cidrella
 python3 /app/server/anomaly/anomaly_detector.py

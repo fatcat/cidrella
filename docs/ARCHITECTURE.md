@@ -499,7 +499,14 @@ unset for the child).
   accounts). Natively each daemon unit mounts an empty
   `/var/lib/cidrella` with its own directory bound in
   (`TemporaryFileSystem=`, `BindPaths=`), and the proxy's unit hides the
-  daemons' directories and the logs.
+  daemons' directories and the logs. Search lets an account open a file it
+  knows the name of, so nothing in the data directory is world-readable
+  (SEC-070-12): the web app and the sidecar run under umask 0027 (`UMask=` in
+  their units, `umask` in the s6 run scripts), the scripts' `write_data_file`
+  and `append_data_file` likewise, and `restrict_data_dir` clears the world
+  bits older releases left. The DNS proxy reads `geoip/` and dnsmasq's user
+  `dnsmasq/` through an ACL with a default entry, so files written there later
+  are theirs to read as well.
 - **Talking to it.** The web app's client (`utils/dns-proxy-client.js`)
   connects to `DATA_DIR/dns-proxy/dns-proxy.sock` (0660; the path must fit
   in 107 bytes) and sends one JSON object per line (`dns-proxy/protocol.js`).

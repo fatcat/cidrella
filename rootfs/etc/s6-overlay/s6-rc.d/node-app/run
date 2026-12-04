@@ -4,5 +4,9 @@
 export CIDRELLA_DNS_PROXY_SUPERVISOR s6
 # The privileged helper (its own longrun, helper) runs the scans' probes.
 export CIDRELLA_HELPER_SOCKET /run/cidrella-helper/helper.sock
+# Nothing it writes is readable by other accounts (SEC-070-12): the daemons
+# read their own directories through their groups, the DNS proxy the
+# database and the GeoIP database through ACLs (init-data.sh).
+umask 027
 s6-setuidgid cidrella
 node /app/server/src/index.js

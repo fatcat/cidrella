@@ -73,7 +73,7 @@ emit_event() {
   local line="{\"ts\":\"${ts}\",\"phase\":\"${phase}\",\"event\":\"${event}\",\"data\":{${data}}}"
   local dir="${CIDRELLA_EVENT_LOG_DIR:-/var/lib/cidrella}"
   if [ -d "$dir" ] && [ -w "$dir" ]; then
-    printf '%s\n' "$line" | as_service_user sh -c 'exec cat >> "$1"' _ "$dir/events.jsonl" 2>/dev/null || true
+    printf '%s\n' "$line" | as_service_user sh -c 'umask 027; exec cat >> "$1"' _ "$dir/events.jsonl" 2>/dev/null || true
   fi
 }
 

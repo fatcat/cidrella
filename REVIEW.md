@@ -14,24 +14,6 @@ Entries under **Will not fix** are decided: the maintainer chose to leave them. 
 the behavior they describe is explained when someone runs into it. Do not raise or fix them
 again unless the maintainer reopens one.
 
-#### SEC-070-12: In Docker the daemons can open world-readable files in `/data` by name
-
-**low**, found while fixing SEC-070-11, 2026-12-03. `rootfs/etc/s6-overlay/scripts/init-data.sh`
-
-- **What happens:** `/data` is 0750 now, and the DNS proxy and the four daemon accounts pass
-  through it by an ACL, search only. They cannot list it, but one that knows a name can read a
-  file the web app left world-readable there: `events.jsonl`, `releases-manifest.cache.json`,
-  `sync/identity.crt`, the other daemons' configs. Native installs hide these from the units
-  (`TemporaryFileSystem=`, `InaccessiblePaths=`); s6 has no such sandbox. The same holds
-  natively for dnsmasq's package user, which the installer's include mode lets through for a
-  host's own dnsmasq.
-- **Why:** The web app writes under the default umask, 0022, and the daemons need search on
-  `/data` to reach their own directories.
-- **Fix:** Run the web app under umask 0027 in Docker, now that each daemon reads its own
-  directory through its group, and give the DNS proxy `geoip/` through a group or an ACL (it
-  reads the database by name today). Then clear the world bits on what is already there in
-  `init-data.sh`.
-
 ---
 
 ## Will not fix
