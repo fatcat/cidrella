@@ -204,10 +204,11 @@ export const METRICS_RETENTION_DAYS = 30;
 // (DHCPv6) from 2.pool.ntp.org, the one pool name that answers with IPv6.
 // scripts/refresh-ntp-defaults.js refreshes both at release-build time so new
 // installs and reset databases do not carry stale pool answers indefinitely.
-export const DHCP_DEFAULT_NTP_SERVERS = '216.229.4.69,162.244.81.139,40.160.28.79,198.137.202.32';
+export const DHCP_DEFAULT_NTP_SERVERS =
+  '23.152.160.74,198.46.254.130,23.186.168.133,172.232.15.202';
 export const DHCP6_DEFAULT_NTP_SERVERS =
-  '2001:4998:c:1028::1000,2602:81c:1000:2::662,2602:fc26:12:1::48,2602:81c:1000:2::651';
-export const DHCP_DEFAULT_NTP_SERVERS_REFRESHED_AT = '2026-11-06';
+  '2607:f710:35::29c:0:4,2620:c5:d000:a001::1,2620:135:5003:ffff::123,2603:c020:0:8369:0:ba11:ba11:ba11';
+export const DHCP_DEFAULT_NTP_SERVERS_REFRESHED_AT = '2026-12-08';
 
 export {
   GEOIP_CACHE_MAX,
