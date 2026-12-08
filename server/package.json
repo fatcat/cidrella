@@ -27,6 +27,6 @@
     "vitest": "^5.0.5"
   },
   "overrides": {
-    "rolldown": "1.2.6"
+    "rolldown": "1.4.0"
   }
 }

@@ -6,6 +6,40 @@ The `min_from` field in the YAML block declares the lowest version that may upgr
 
 ---
 
+## v0.7.1 — 2026-12-08
+
+```yaml
+min_from: "0.6.4"
+breaking: false
+security: false
+```
+
+Routine updates to the Node runtime and the packages CIDRella ships. Nothing else changes.
+
+### Known issues
+
+- The known issues listed for 0.7.0 all still apply.
+
+### Changed
+
+- **Node 26.14.0.** The Node that CIDRella ships, in the release tarball and the Docker image,
+  moves from 26.13.1 to 26.14.0. It is a routine release, not a security one.
+- **Bundled packages refreshed.** The web interface moves to Vite 8.4.2, Vue 3.5.47, Vue
+  Router 5.6.1, axios 1.22.0 and Chart.js 4.6.3; the server to helmet 8.3.1, maxmind 5.1.1,
+  ip-address 10.7.7 and negotiator 0.6.5.
+
+### Developer notes
+
+- The `rolldown` override in `client/package.json` and `server/package.json` moves from 1.2.6
+  to 1.4.0, still an exact pin. Vite 8.4.2 needs rolldown ~1.4.0; with 1.2.6 the client build
+  fails with "Missing field `optimizeModulePreloadRelativePaths`".
+- Vite 8.4 puts Vue's runtime, Pinia, the API client and auth in the entry chunk (471 kB to
+  693 kB; the total JavaScript is unchanged), so the build prints the 500 kB chunk warning.
+- CI runs Node 24 and the release bundles Node 26, so CI does not test the shipped runtime.
+  This release's server and client suites were run on Node 26.14.0 by hand.
+
+---
+
 ## v0.7.0 — 2026-12-08
 
 ```yaml
