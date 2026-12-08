@@ -37,6 +37,11 @@ Routine updates to the Node runtime and the packages CIDRella ships. Nothing els
   693 kB; the total JavaScript is unchanged), so the build prints the 500 kB chunk warning.
 - CI runs Node 24 and the release bundles Node 26, so CI does not test the shipped runtime.
   This release's server and client suites were run on Node 26.14.0 by hand.
+- Development dependencies were updated to clear Dependabot's alerts in `cross-spawn`,
+  `minimatch` and `glob` (lint and test tooling only; none of it ships). `@vue/test-utils`
+  reaches `glob` and `editorconfig` through `js-beautify`, whose newest release still requires
+  vulnerable versions, so `client/package.json` overrides them under `js-beautify` to `glob`
+  ^14.0.9 and `editorconfig` ^4.0.3. Drop the override once `js-beautify` moves.
 
 ---
 
