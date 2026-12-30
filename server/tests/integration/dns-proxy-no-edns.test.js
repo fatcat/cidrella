@@ -115,7 +115,9 @@ beforeAll(async () => {
       if (tries >= 4) throw err;
     }
   }
-});
+  // Five binds of up to 3 s each, after the migrations: more than vitest's
+  // 10 s default for a hook, which a full run on a loaded machine reaches.
+}, 30000);
 
 afterAll(() => {
   Client.stopProxyClient();
